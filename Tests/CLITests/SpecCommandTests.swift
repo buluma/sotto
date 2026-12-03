@@ -595,6 +595,15 @@ final class SpecCommandTests: XCTestCase {
         }
     }
 
+    func testSpecDocumentsClearMeetingAudioRequiresAppDatabase() throws {
+        let payload = try specPayload()
+        let commands = try XCTUnwrap(payload["commands"] as? [[String: Any]])
+        let clear = try XCTUnwrap(commands.first { ($0["path"] as? [String]) == ["history", "clear-meeting-audio"] })
+        let options = try XCTUnwrap(clear["options"] as? [[String: Any]])
+        let database = try XCTUnwrap(options.first { ($0["name"] as? String) == "--database" })
+        XCTAssertTrue((database["summary"] as? String)?.contains("must be the app database") == true)
+    }
+
     func testSpecDocumentsMeetingNotesAndExportSurface() throws {
         let payload = try specPayload()
         let commands = try XCTUnwrap(payload["commands"] as? [[String: Any]])

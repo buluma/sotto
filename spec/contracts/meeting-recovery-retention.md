@@ -13,7 +13,7 @@ Meeting recording folders contain user data while capture, mixing, transcription
 - `MeetingRecordingRecoveryService`: reads orphaned locks, recovers audio, and routes completed-session lock cleanup through settlement.
 - `MeetingFinalizationReconciler`: uses queue ownership, the row's artifact lock, and an atomic status transition to identify interrupted processing rows without clobbering work in another live app process.
 - `MeetingAudioRetentionSweeper`: detaches completed meeting audio after the configured retention window.
-- `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present.
+- `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present. Clearing the app recording directory, including through a path alias, requires the app database. Debug/test callers using an alternate database must explicitly pass a separate `--meeting-recordings-directory`. The command validates the pairing before opening the database or creating directories.
 
 ## Consumers
 
