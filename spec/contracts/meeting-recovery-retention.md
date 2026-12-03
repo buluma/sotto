@@ -13,7 +13,7 @@ Meeting recording folders contain user data while capture, mixing, transcription
 - `MeetingRecordingRecoveryService`: reads orphaned locks, recovers audio, and routes completed-session lock cleanup through settlement.
 - `MeetingFinalizationReconciler`: uses queue ownership, the row's artifact lock, and an atomic status transition to identify interrupted processing rows without clobbering work in another live app process.
 - `MeetingAudioRetentionSweeper`: detaches completed meeting audio after the configured retention window.
-- `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present.
+- `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present. Clearing the app recording directory, including through a path alias, requires the app database. Debug/test callers using an alternate database must explicitly pass a separate `--meeting-recordings-directory`. The command validates the pairing before opening the database or creating directories.
 
 ## Consumers
 
@@ -84,7 +84,11 @@ The live-owner check and compare-and-set run while holding a per-session advisor
 
 ## Recovery Artifact Settlement
 
+When a user recovers multiple interrupted recordings from the launch or Settings dialog, an individual failure leaves the other recordings eligible for recovery. The Library refreshes when any recovery succeeds, and the failure summary identifies the affected recordings. Discard is available from the recovery selection dialog and requires a separate destructive confirmation listing every recording that will be passed to discard.
+
 Recovery saves its final `recoveredFromCrash` and notes metadata, then refreshes meeting artifacts before deleting `recording.lock`. The configured artifact store retains effective speaker corrections/classification, and refresh reads existing prompt results rather than replacing them with an empty list. A refresh failure leaves the completed row and lock available for recovery. A retry refreshes the existing completed row and settles its lock without another audio mix or STT run. An existing row's notes are canonical, including explicit nil or empty clears; older notes in a retained lock or a recovered `MeetingRecordingOutput` must not repopulate the row or its notes artifact. This holds for the finalize and recovery paths covered by this contract: `TranscriptionService.finalizeMeetingTranscription` on a queued/processing/error row, and recovery's completed-row paths (both the direct `awaitingTranscription` refresh and `completeRecovery` for a completed row found under a non-`awaitingTranscription` lock). Only a genuinely new row (a fresh stub with no prior DB state) takes its initial notes from the lock/recording. `TranscriptionService.retranscribeArchivedMeeting` (explicit user-triggered re-run) is outside this contract's recovery/finalize scope and still falls back to `recording.userNotes` when the row's notes are nil. A stale descriptor for an already settled session is refused with `missingLock`; rediscovery is empty and does not recreate rows or audio.
+
+Before rebuilding playback, recovery writes `notes.md` from the current incomplete transcription when one exists. An explicit clear removes the sidecar. Recovery uses lock notes for a new transcription, so a playback or transcription failure preserves the saved notes of an existing meeting.
 
 ## Source Writer Finalization Ownership
 
@@ -146,6 +150,7 @@ The non-settlement deletion paths are intentionally limited to flows that are no
 - Per-meeting operations acquire the meeting's session folder's *parent* (stable even if that specific session folder is deleted mid-operation); bulk operations acquire the exact recordings-root directory passed in. Non-meeting sources and meeting rows with no resolvable folder have no shared root to protect and run unlocked, matching their existing non-racing removal paths.
 - `recording.lock` barriers are unchanged: `assertMeetingFolderUnlocked` still refuses a locked session folder regardless of this lease's state, and this lease never substitutes for that check.
 - Production GUI and CLI full-row deletion paths use `TranscriptionDeletionCoordinator.delete`, which holds this lease across asset removal and row deletion. Settings and CLI `history clear-meeting-audio` both use `clearManagedMeetingAudio`, which holds one lease across bulk file removal and stored-path detachment. The narrow `TranscriptionDeletionCleanup` adapter remains file-removal-only by design; it is not a production full-row deletion sequence.
+- If bulk removal stops on an error, cleanup detaches playback paths for files it removed before returning the original error. It reconciles those paths under the same lease and preserves other rows' audio references. Both the partial and the full detachment match stored paths through a symlinked recordings or session folder.
 - Split children add a second, narrower `MeetingSplitChildProcessingLease` keyed by child ID under the stable recordings root. Full deletion acquires this media-root lease first and then the child lease. Split completion automation acquires only the child lease across provider work, so a provider cannot start from a stale cached transcript after deletion succeeds and a successful deletion cannot overlap in-flight provider work. Non-split rows never acquire the child lease.
 - Older Sotto builds that predate this lease do not create or respect `.meeting-media-mutation.lock`. A split running only on a build with this lease is protected against *this build's* mutators; it offers no protection against an older, unpatched binary mutating the same root concurrently. This is an accepted limitation, not a bug to route around here.
 

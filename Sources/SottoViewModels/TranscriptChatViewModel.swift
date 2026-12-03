@@ -361,18 +361,32 @@ public final class TranscriptChatViewModel {
                     streamingAssistantID = nil
                     isStreaming = false
                 } else if let convId = capturedConversationId, !accumulated.isEmpty {
-                    // Detached — user switched away. Persist directly to repo.
-                    // Only write if the conversation hasn't been modified since detach,
-                    // otherwise we'd overwrite newer messages (e.g. user navigated back and sent more).
-                    let currentMessages = conversations.first(where: { $0.id == convId })?.messages
-                    if currentMessages == nil || currentMessages == capturedHistory {
-                        var updatedHistory = capturedHistory
-                        updatedHistory.append(assistantMsg)
-                        try? repo?.updateMessages(id: convId, messages: updatedHistory)
-                        if let idx = conversations.firstIndex(where: { $0.id == convId }) {
-                            conversations[idx].messages = updatedHistory
-                            conversations[idx].updatedAt = Date()
-                        }
+                    guard let repo else { return }
+                    let isOpen = currentConversation?.id == convId
+                    guard !isOpen || (!isStreaming && chatHistory == capturedHistory) else { return }
+
+                    let updatedHistory = capturedHistory + [assistantMsg]
+                    do {
+                        // The conversation may no longer be cached after switching transcripts.
+                        // Check saved history so a late reply cannot overwrite a newer turn.
+                        guard try repo.fetch(id: convId)?.messages == capturedHistory else { return }
+                        try repo.updateMessages(id: convId, messages: updatedHistory)
+                    } catch {
+                        logger.error("Failed to persist a detached chat reply.")
+                        return
+                    }
+
+                    let updatedAt = Date()
+                    if let index = conversations.firstIndex(where: { $0.id == convId }) {
+                        conversations[index].messages = updatedHistory
+                        conversations[index].updatedAt = updatedAt
+                    }
+                    if isOpen {
+                        // Keep the next send from writing over the reply with a stale history.
+                        chatHistory = updatedHistory
+                        currentConversation?.messages = updatedHistory
+                        currentConversation?.updatedAt = updatedAt
+                        messages.append(ChatDisplayMessage(id: assistantID, role: .assistant, content: accumulated))
                     }
                 }
             } catch is CancellationError {
@@ -553,7 +567,8 @@ public final class TranscriptChatViewModel {
         detachCurrentStreaming()
         discardEmptyCurrentConversation()
 
-        loadConversationMessages(conversation)
+        // The picker may have captured this row before a detached reply finished.
+        loadConversationMessages(conversations.first(where: { $0.id == conversation.id }) ?? conversation)
         errorMessage = nil
         inputText = ""
     }

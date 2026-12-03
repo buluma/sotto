@@ -320,6 +320,22 @@ final class MeetingAudioFileTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: source), "fresh", "source must be untouched")
     }
 
+    func testSafeCopyPreservesDestinationWhenReplacementIsDisabled() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.m4a")
+        let destination = directory.appendingPathComponent("dest.m4a")
+        try Data("export".utf8).write(to: source)
+        try Data("another file".utf8).write(to: destination)
+
+        XCTAssertThrowsError(try MeetingAudioFile.safeCopy(from: source, to: destination, replaceExisting: false))
+
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "another file")
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "export")
+        let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(Set(contents), ["source.m4a", "dest.m4a"])
+    }
+
     func testSafeCopyLeavesNoTempSiblingsOnSuccess() throws {
         let directory = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
