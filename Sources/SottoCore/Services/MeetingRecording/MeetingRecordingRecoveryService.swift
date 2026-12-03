@@ -304,7 +304,18 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
             fileManager: fileManager
         )
 
-        await writeNotesSidecar(for: lock, folderURL: folderURL)
+        // Audio repair can suspend while the user edits notes. Read the saved row
+        // just before writing the sidecar, and preserve explicit clears.
+        let notes: String?
+        if let rowToUpdate {
+            guard let currentRow = try transcriptionRepo.fetch(id: rowToUpdate.id) else {
+                throw TranscriptionCompletionError.recordingDeleted
+            }
+            notes = currentRow.userNotes
+        } else {
+            notes = lock.notes
+        }
+        await writeNotesSidecar(notes, for: lock, folderURL: folderURL)
 
         let playbackCandidates = recoveredSources.compactMap {
             source -> MeetingPlaybackArtifactBuilder.Candidate? in
@@ -390,7 +401,7 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
             speechEngineWasCaptured: recoveredMetadata.speechEngineWasCaptured,
             previewSpeechEngine: recoveredMetadata.previewSpeechEngine,
             startContext: recoveredMetadata.startContext,
-            userNotes: lock.notes,
+            userNotes: notes,
             calendarEventSnapshot: recoveredMetadata.calendarEventSnapshot,
             meetingTypeId: recoveredMetadata.meetingTypeId,
             startedAt: lock.startedAt,
@@ -564,10 +575,10 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
         )
     }
 
-    private func writeNotesSidecar(for lock: MeetingRecordingLockFile, folderURL: URL) async {
+    private func writeNotesSidecar(_ notes: String?, for lock: MeetingRecordingLockFile, folderURL: URL) async {
         do {
             try await MeetingNotesFile.write(
-                notes: lock.notes,
+                notes: notes,
                 displayName: lock.displayName,
                 to: folderURL,
                 fileManager: MeetingNotesFile.SendableFileManager(fileManager)

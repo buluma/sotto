@@ -290,6 +290,8 @@ On app startup, processing-row reconciliation excludes both finalizations in the
 
 This is a recorder-availability guarantee, not an instant-transcript guarantee. Queued meeting finalization still uses the shared `STTScheduler` background slot. If file, folder, YouTube, podcast, or media URL STT is already running, the stopped meeting waits for that job to finish; once the slot is free, `meetingFinalize` outranks later queued `fileTranscription` work.
 
+During crash recovery, the current incomplete Library row owns the notes sidecar before playback is rebuilt. The lock supplies initial notes for a new row, while saved edits and clears survive a failed recovery of an existing row.
+
 ### Storage
 
 ```text
