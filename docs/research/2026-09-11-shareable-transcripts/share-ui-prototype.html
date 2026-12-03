@@ -1065,13 +1065,13 @@
       const labels = [];
       if (state.transcriptOptions.speakers) labels.push(speaker);
       if (state.transcriptOptions.timestamps) labels.push(time);
-      return labels.length ? `<strong>${labels.join(' · ')}</strong>: ` : '';
+      return labels.length ? `<strong>${escapeHTML(labels.join(' · '))}</strong>: ` : '';
     }
 
     function transcriptHeader(speaker, time, options = state.transcriptOptions) {
       const labels = [];
-      if (options.speakers) labels.push(`<span>${speaker}</span>`);
-      if (options.timestamps) labels.push(`<time>${time}</time>`);
+      if (options.speakers) labels.push(`<span>${escapeHTML(speaker)}</span>`);
+      if (options.timestamps) labels.push(`<time>${escapeHTML(time)}</time>`);
       return labels.length ? `<header>${labels.join('')}</header>` : '';
     }
 
@@ -1175,7 +1175,7 @@
     function transcriptDetail() {
       return `<section class="content-area">
         <header class="content-toolbar">
-          <div class="toolbar-title"><strong>${meeting.title}</strong><span>Meeting · Sep 10 · 42 min · 3 speakers</span></div>
+          <div class="toolbar-title"><strong>${escapeHTML(meeting.title)}</strong><span>Meeting · Sep 10 · 42 min · 3 speakers</span></div>
           <div class="toolbar-actions">
             <button class="button">Copy Meeting</button>
             <button class="button">Export</button>
@@ -1183,7 +1183,7 @@
           </div>
         </header>
         <div class="detail">
-          <h2>${meeting.title}</h2>
+          <h2>${escapeHTML(meeting.title)}</h2>
           <div class="metadata">Yesterday at 10:00 AM · Captured locally</div>
           <div class="section-tabs" role="tablist" aria-label="Meeting content">
             <button class="section-tab active" role="tab" aria-selected="true">Summary</button>
@@ -1191,7 +1191,7 @@
             <button class="section-tab" role="tab" aria-selected="false">Transcript</button>
           </div>
           ${state.localChanged && state.shareStatus === 'out of date' ? '<div class="notice">Local summary edited. The shared page still contains the previous snapshot.</div>' : ''}
-          <p class="summary-lead">${state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary}</p>
+          <p class="summary-lead">${escapeHTML(state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary)}</p>
           <h3>Decisions</h3>
           <ul class="clean-list">
             <li>Keep the September scope focused on export reliability.</li>
@@ -1211,11 +1211,11 @@
       if (!chosen.length) return '<div class="empty-preview"><div><strong>Nothing selected</strong><br>Choose at least one text section to publish.</div></div>';
       return `<div class="recipient-card">
         <div class="shared-mark">Shared from Sotto</div>
-        <h3>${meeting.title}</h3>
+        <h3>${escapeHTML(meeting.title)}</h3>
         <div class="provenance">Text snapshot · ${escapeHTML(draftExpiryPhrase())} · Audio not uploaded</div>
-        ${state.selection.summary ? `<h4>Summary</h4><p>${state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary}</p>` : ''}
-        ${state.selection.notes ? `<h4>Notes</h4><ul>${meeting.notes.map(note => `<li>${note}</li>`).join('')}</ul>` : ''}
-        ${state.selection.transcript ? `<h4>Transcript excerpt</h4><p>${transcriptPrefix(meeting.transcript[0][0], meeting.transcript[0][1])}${meeting.transcript[0][2]}</p>` : ''}
+        ${state.selection.summary ? `<h4>Summary</h4><p>${escapeHTML(state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary)}</p>` : ''}
+        ${state.selection.notes ? `<h4>Notes</h4><ul>${meeting.notes.map(note => `<li>${escapeHTML(note)}</li>`).join('')}</ul>` : ''}
+        ${state.selection.transcript ? `<h4>Transcript excerpt</h4><p>${transcriptPrefix(meeting.transcript[0][0], meeting.transcript[0][1])}${escapeHTML(meeting.transcript[0][2])}</p>` : ''}
       </div>`;
     }
 
@@ -1304,7 +1304,7 @@
       return `<section class="content-area">
         <div class="shared-view">
           <header class="shared-head"><div><h2>Shared by me</h2><p>Text snapshots published from this Mac.</p></div><button class="button" data-action="OPEN_LIBRARY">Back to Library</button></header>
-          <div class="share-table"><div class="share-row"><div class="share-title"><strong>${meeting.title}</strong><span>${ShareModel.selectedNames(confirmed.selection).join(' + ')} · 18 KB encrypted</span></div><div><span class="cell-label">Created</span><br><strong>Today</strong></div><div><span class="cell-label">Expires</span><br><strong>${escapeHTML(confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`)}</strong></div><span class="status-pill ${kind}">${label}</span></div></div>
+          <div class="share-table"><div class="share-row"><div class="share-title"><strong>${escapeHTML(meeting.title)}</strong><span>${ShareModel.selectedNames(confirmed.selection).join(' + ')} · 18 KB encrypted</span></div><div><span class="cell-label">Created</span><br><strong>Today</strong></div><div><span class="cell-label">Expires</span><br><strong>${escapeHTML(confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`)}</strong></div><span class="status-pill ${kind}">${label}</span></div></div>
           <div class="share-detail">
             <section class="share-panel"><h3>Published snapshot</h3>
               ${state.shareStatus === 'out of date' ? '<div class="notice">Your local content changed. The public page still shows the previous snapshot.</div>' : ''}
@@ -1342,11 +1342,11 @@
       if (state.serverStatus !== 'active' || !confirmed) return `<div class="blocked-page"><div class="blocked-card"><div class="blocked-symbol">×</div><h1>This shared page is no longer available</h1><p>The owner stopped sharing or the link expired. Ask them for a new link if you still need access.</p></div></div>`;
       return `<article class="web-page">
         <header class="web-brand"><strong>Sotto</strong><div class="web-actions"><button class="button" data-action="RECIPIENT_DOWNLOAD">Download Markdown</button><button class="button" data-action="RECIPIENT_COPY">Copy text</button></div></header>
-        <h1>${meeting.title}</h1>
-        <p class="web-provenance">${confirmed.revisionTimeLabel} · Snapshot v${state.version} · ${escapeHTML(publishedExpiryPhrase())}<br>Text only. Audio was not uploaded.</p>
-        ${confirmed.selection.summary ? `<section class="web-section"><h2>Summary</h2><p>${publishedSummary(confirmed)}</p></section>` : ''}
-        ${confirmed.selection.notes ? `<section class="web-section"><h2>Notes</h2><ul>${meeting.notes.map(note => `<li>${note}</li>`).join('')}</ul></section>` : ''}
-        ${confirmed.selection.transcript ? `<section class="web-section"><h2>Transcript</h2><div class="web-transcript">${meeting.transcript.map(([speaker, time, text]) => { const header = transcriptHeader(speaker, time, confirmed.transcriptOptions); return `<article class="${header ? '' : 'without-labels'}">${header}<p>${text}</p></article>`; }).join('')}</div></section>` : ''}
+        <h1>${escapeHTML(meeting.title)}</h1>
+        <p class="web-provenance">${escapeHTML(confirmed.revisionTimeLabel)} · Snapshot v${state.version} · ${escapeHTML(publishedExpiryPhrase())}<br>Text only. Audio was not uploaded.</p>
+        ${confirmed.selection.summary ? `<section class="web-section"><h2>Summary</h2><p>${escapeHTML(publishedSummary(confirmed))}</p></section>` : ''}
+        ${confirmed.selection.notes ? `<section class="web-section"><h2>Notes</h2><ul>${meeting.notes.map(note => `<li>${escapeHTML(note)}</li>`).join('')}</ul></section>` : ''}
+        ${confirmed.selection.transcript ? `<section class="web-section"><h2>Transcript</h2><div class="web-transcript">${meeting.transcript.map(([speaker, time, text]) => { const header = transcriptHeader(speaker, time, confirmed.transcriptOptions); return `<article class="${header ? '' : 'without-labels'}">${header}<p>${escapeHTML(text)}</p></article>`; }).join('')}</div></section>` : ''}
         <p class="accuracy-note">Transcripts and generated summaries can contain errors. Confirm important details with the people involved.</p>
         <footer class="web-footer"><span>Shared privately from Sotto</span><button data-action="REPORT_SHARE">Report this share</button></footer>
       </article>`;
