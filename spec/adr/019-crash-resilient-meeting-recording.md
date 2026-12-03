@@ -94,6 +94,8 @@ On `AppDelegate.applicationDidFinishLaunching`, a recovery scanner walks `meetin
 4. Persist/update the `Transcription` record with a `recoveredFromCrash: true` flag (new column or boolean in metadata).
 5. Delete `recording.lock` after successful save.
 
+Before rebuilding playback, recovery writes the notes sidecar from the saved notes of an existing incomplete Library row, including explicit clears. When there is no existing row, recovery initializes notes from the lock.
+
 The marker deletion step is owned by `MeetingRecordingSettlement`, which re-fetches the saved row and removes the lock only after verifying a completed meeting `Transcription` for that artifact folder. See the lock deletion authority rule in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md#lock-deletion-authority).
 
 Declining the prompt **keeps** the lock file and audio — the user can retry recovery later from a Settings affordance ("Pending recovery: 1 partial recording").
@@ -107,6 +109,8 @@ Startup also reconciles processing meeting rows left behind by an interrupted fi
 The original lock file embedded `schemaVersion: 1`; schema v2 distinguishes an independently captured meeting speech-engine route from the former shared route written by v1. Readers continue to accept supported older versions so an in-flight recording remains recoverable across an app update, while newer unknown versions are skipped rather than misinterpreted. Both versions use the same small state enum (`recording` or `awaitingTranscription`).
 
 The current lock-file, recovery-discovery, active-session refusal, and retention-sweep safety contract is maintained in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md). In particular, automatic destructive sweeps treat any file named `recording.lock` as protective, even when the file is corrupt, zero-byte, or a future schema.
+
+When manual bulk audio cleanup stops on a removal error, it reconciles the stored playback paths for files already removed under the same media mutation lease. The caller still receives the removal error.
 
 ### 4. Phased rollout
 

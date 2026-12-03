@@ -601,6 +601,7 @@ The app lives primarily in the menu bar by default. Click the icon for quick act
 - Bottom bar audio player (Spotify-style): play/pause, transcript snippet, progress bar, time, close
 - Search bar filters by transcript content (substring match, case-insensitive)
 - Context menu: Play/Pause, Copy, Download Audio, Delete
+- Download Audio replaces an existing export only after the save panel confirms replacement. Copy errors are shown in Dictation History.
 - Keyboard shortcut: Cmd+Backspace to delete
 - Text selection enabled on transcript text
 - Multi-select cleanup is an explicit bulk-selection mode: hidden during ordinary browsing, entered via the row three-dot menu's `Select Many...` (which preselects that row), surfacing per-row selection circles and a bulk action bar (Cancel, Select All, Clear, Delete). `Select All` targets the loaded rows only, so deletion never silently reaches unloaded records. The mode exits on confirmed bulk delete, Cancel, switching to the Stats sub-tab, or leaving the Dictations section.
@@ -1564,6 +1565,8 @@ Internal data model improvements, reliability fixes, and open-source release. No
 > Status: **IMPLEMENTED**
 
 **What:** Replaced the single `chatMessages` JSON field on `transcriptions` with a dedicated `chat_conversations` table. Each transcription can now have multiple named conversations with independent history.
+
+A reply can finish in the background after switching conversations. If the user returns before it finishes and the conversation is still idle with the same history, the saved reply appears in the open chat and is included in the next question’s context.
 
 **Migration:** Existing `chatMessages` data migrated to new table with auto-derived titles. Legacy column nulled out but kept for backward compat.
 

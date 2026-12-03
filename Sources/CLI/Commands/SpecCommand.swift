@@ -667,7 +667,14 @@ private extension CLISpecCommand {
             ["history", "clear-meeting-audio"],
             summary: "Delete all managed meeting audio while keeping saved meeting transcripts.",
             readOnly: false,
-            options: [databaseOption],
+            options: [
+                .option(
+                    "--database",
+                    valueName: "PATH",
+                    summary:
+                        "Optional; must be the app database. Any other path is rejected before anything is opened or deleted."
+                )
+            ],
             output:
                 "Meeting audio clear result with deletedCount and ids for --json; human-readable deletion confirmation otherwise."
         ),

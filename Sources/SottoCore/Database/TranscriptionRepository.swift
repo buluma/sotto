@@ -84,6 +84,11 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
     func clearStoredAudioPathsForURLTranscriptions() throws
     @discardableResult
     func clearStoredAudioPathsForMeetingTranscriptions(under directoryPath: String) throws -> [UUID]
+    /// Restricts detachment to the supplied audio paths, or clears all paths under the root when nil.
+    @discardableResult
+    func clearStoredAudioPathsForMeetingTranscriptions(
+        under directoryPath: String, matching paths: Set<String>?
+    ) throws -> [UUID]
     func updateFavorite(id: UUID, isFavorite: Bool) throws
     func fetchFavorites() throws -> [Transcription]
 }
@@ -206,7 +211,13 @@ extension TranscriptionRepositoryProtocol {
     }
     public func clearStoredAudioPathsForURLTranscriptions() throws {}
     @discardableResult
-    public func clearStoredAudioPathsForMeetingTranscriptions(under directoryPath: String) throws -> [UUID] { [] }
+    public func clearStoredAudioPathsForMeetingTranscriptions(under directoryPath: String) throws -> [UUID] {
+        try clearStoredAudioPathsForMeetingTranscriptions(under: directoryPath, matching: nil)
+    }
+    @discardableResult
+    public func clearStoredAudioPathsForMeetingTranscriptions(
+        under directoryPath: String, matching paths: Set<String>?
+    ) throws -> [UUID] { [] }
     @discardableResult
     public func updateFileName(id: UUID, fileName: String) throws -> Transcription? { nil }
     public func updateTitleOverride(id: UUID, titleOverride: String?) throws {}
@@ -909,8 +920,13 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
     }
 
     @discardableResult
-    public func clearStoredAudioPathsForMeetingTranscriptions(under directoryPath: String) throws -> [UUID] {
-        try dbQueue.write { db in
+    public func clearStoredAudioPathsForMeetingTranscriptions(
+        under directoryPath: String, matching paths: Set<String>?
+    ) throws -> [UUID] {
+        let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
+        let resolvedRootPath = root.resolvingSymlinksInPath().path
+        let removedPaths = paths.map { Set($0.map(Self.audioPathResolvingParent)) }
+        return try dbQueue.write { db in
             let now = Date()
             let meetings =
                 try Transcription
@@ -919,11 +935,18 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
 
             var clearedIDs: [UUID] = []
             for var transcription in meetings {
-                guard let filePath = transcription.filePath,
-                    Self.isFilePath(filePath, underDirectory: directoryPath)
-                else {
-                    continue
+                guard let filePath = transcription.filePath else { continue }
+                let resolvedTarget = Self.audioPathResolvingParent(filePath)
+                let matches: Bool
+                if let removedPaths {
+                    matches = resolvedTarget.hasPrefix(resolvedRootPath + "/") && removedPaths.contains(resolvedTarget)
+                } else {
+                    // Keep the literal match: an alias whose session folder is gone cannot be resolved.
+                    let literalTarget = URL(fileURLWithPath: filePath).standardizedFileURL.path
+                    matches =
+                        literalTarget.hasPrefix(root.path + "/") || resolvedTarget.hasPrefix(resolvedRootPath + "/")
                 }
+                guard matches else { continue }
                 if transcription.meetingArtifactFolderPath == nil {
                     transcription.meetingArtifactFolderPath = Self.artifactFolderPath(forAudioPath: filePath)
                 }
@@ -954,10 +977,11 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
-    private static func isFilePath(_ filePath: String, underDirectory directoryPath: String) -> Bool {
-        let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL.path
-        let target = URL(fileURLWithPath: filePath).standardizedFileURL.path
-        return target.hasPrefix(root + "/")
+    private static func audioPathResolvingParent(_ path: String) -> String {
+        // The audio file is already gone, so resolve aliases through its retained session folder.
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        return url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
     }
 
     private static func artifactFolderPath(forAudioPath filePath: String) -> String? {

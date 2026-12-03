@@ -99,6 +99,9 @@ public final class DictationHistoryViewModel {
     public var playbackError: String?
     private var playbackErrorResetTask: Task<Void, Never>?
 
+    public var audioExportError: String?
+    private var isExportingAudio = false
+
     // MARK: - Selection
 
     public var selectedDictationIDs: Set<UUID> = []
@@ -344,15 +347,36 @@ public final class DictationHistoryViewModel {
         }
     }
 
-    public func downloadAudio(for dictation: Dictation) {
+    public func downloadAudio(for dictation: Dictation) async {
+        guard !isExportingAudio else { return }
         guard let audioPath = dictation.audioPath,
-              FileManager.default.fileExists(atPath: audioPath) else { return }
+            FileManager.default.fileExists(atPath: audioPath)
+        else {
+            audioExportError = "This dictation’s audio file is unavailable."
+            return
+        }
+        isExportingAudio = true
+        defer { isExportingAudio = false }
         let sourceURL = URL(fileURLWithPath: audioPath)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = sourceURL.lastPathComponent
         panel.allowedContentTypes = [.audio]
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        try? FileManager.default.copyItem(at: sourceURL, to: destination)
+        await exportAudio(from: sourceURL, to: destination)
+    }
+
+    func exportAudio(from sourceURL: URL, to destination: URL) async {
+        audioExportError = nil
+        // A file that appears during staging was not covered by replacement confirmation.
+        let replaceExisting = FileManager.default.fileExists(atPath: destination.path)
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try MeetingAudioFile.safeCopy(from: sourceURL, to: destination, replaceExisting: replaceExisting)
+            }.value
+        } catch {
+            logger.error("Failed to export dictation audio: \(error.localizedDescription, privacy: .private)")
+            audioExportError = "Couldn’t save dictation audio. \(error.localizedDescription)"
+        }
     }
 
     public func copyToClipboard(_ dictation: Dictation) {

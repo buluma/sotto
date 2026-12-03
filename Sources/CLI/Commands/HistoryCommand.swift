@@ -414,7 +414,7 @@ struct ClearMeetingAudioSubcommand: ParsableCommand {
         abstract: "Delete all stored meeting audio while keeping saved meeting transcripts."
     )
 
-    @Option(help: "Path to SQLite database file (defaults to the app database).")
+    @Option(help: "Path to the app database. Debug builds can use an alternate database with a paired media directory.")
     var database: String?
 
     @Flag(name: .long, help: "Emit JSON instead of human-readable output.")
@@ -425,11 +425,11 @@ struct ClearMeetingAudioSubcommand: ParsableCommand {
 
     func run() throws {
         try emitJSONOrRethrow(json: json) {
+            let (databasePath, dir) = try validatedTarget()
             try AppPaths.ensureDirectories()
-            let dbManager = try DatabaseManager(path: resolvedDatabasePath(database))
+            let dbManager = try DatabaseManager(path: databasePath)
             let repo = TranscriptionRepository(dbQueue: dbManager.dbQueue)
             let fm = FileManager.default
-            let dir = try resolvedMeetingRecordingsDirectory()
 
             // Any lock means the folder may still contain audio that has not been
             // finalized into a transcript yet. This includes dead-owner
@@ -465,16 +465,43 @@ struct ClearMeetingAudioSubcommand: ParsableCommand {
         }
     }
 
-    private func resolvedMeetingRecordingsDirectory() throws -> String {
-        guard let meetingRecordingsDirectory else {
-            return AppPaths.meetingRecordingsDir
-        }
-
+    private func validatedTarget() throws -> (databasePath: String, recordingsDirectory: String) {
+        let appRecordingsDirectory = AppPaths.meetingRecordingsDir
         #if DEBUG
-        return meetingRecordingsDirectory
+        if let meetingRecordingsDirectory {
+            guard !meetingRecordingsDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ValidationError("--meeting-recordings-directory must specify a directory.")
+            }
+            let requestedRoot = Self.canonicalPath(meetingRecordingsDirectory)
+            // The standalone CLI and the app can use different defaults domains.
+            let sharedRoot = AppPaths.configuredMeetingRecordingsDir(defaults: AppPaths.appDefaults())
+            if requestedRoot != Self.canonicalPath(appRecordingsDirectory),
+                requestedRoot != Self.canonicalPath(sharedRoot)
+            {
+                return (resolvedDatabasePath(database), meetingRecordingsDirectory)
+            }
+            return try validatedAppTarget(recordingsDirectory: meetingRecordingsDirectory)
+        }
         #else
-        throw ValidationError("--meeting-recordings-directory is only available in debug/test builds.")
+        if meetingRecordingsDirectory != nil {
+            throw ValidationError("--meeting-recordings-directory is only available in debug/test builds.")
+        }
         #endif
+        return try validatedAppTarget(recordingsDirectory: appRecordingsDirectory)
+    }
+
+    private func validatedAppTarget(recordingsDirectory: String) throws -> (String, String) {
+        let appDatabase = AppPaths.databasePath
+        if let path = database?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            guard Self.canonicalPath(expandTilde(path)) == Self.canonicalPath(appDatabase) else {
+                throw ValidationError("Clearing the app's meeting audio requires the app database.")
+            }
+        }
+        return (appDatabase, recordingsDirectory)
+    }
+
+    private static func canonicalPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 }
 

@@ -23,10 +23,14 @@ struct DictationHistoryView: View {
             }
             .frame(maxHeight: .infinity)
 
+            if let error = viewModel.audioExportError {
+                statusErrorBanner(error) { viewModel.audioExportError = nil }
+            }
+
             // Playback chrome only applies on the History tab.
             if viewModel.selectedSubTab == .history {
                 if let error = viewModel.playbackError {
-                    playbackErrorBanner(error)
+                    statusErrorBanner(error)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if let playing = viewModel.playingDictation {
@@ -165,7 +169,9 @@ struct DictationHistoryView: View {
                             onDelete: {
                                 viewModel.pendingDeleteDictation = dictation
                             },
-                            onDownloadAudio: { viewModel.downloadAudio(for: dictation) },
+                            onDownloadAudio: {
+                                Task { await viewModel.downloadAudio(for: dictation) }
+                            },
                             onToggleAIEdit: { viewModel.toggleDisplayRawTranscript(for: dictation) },
                             onBeginBulkSelection: { viewModel.beginBulkSelection(startingWith: dictation) },
                             isRetrying: viewModel.retryingDictationIDs.contains(dictation.id),
@@ -232,7 +238,7 @@ struct DictationHistoryView: View {
 
     // MARK: - Status Bars
 
-    private func playbackErrorBanner(_ error: String) -> some View {
+    private func statusErrorBanner(_ error: String, onDismiss: (() -> Void)? = nil) -> some View {
         HStack(spacing: DesignSystem.Spacing.sm) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
@@ -241,6 +247,10 @@ struct DictationHistoryView: View {
                 .font(DesignSystem.Typography.caption)
                 .foregroundStyle(.secondary)
             Spacer()
+            if let onDismiss {
+                Button("Dismiss", action: onDismiss)
+                    .sottoAction(.secondary)
+            }
         }
         .padding(.horizontal, DesignSystem.Spacing.lg)
         .padding(.vertical, DesignSystem.Spacing.sm)
