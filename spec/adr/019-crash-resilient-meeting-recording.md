@@ -98,6 +98,8 @@ Before rebuilding playback, recovery writes the notes sidecar from the saved not
 
 The marker deletion step is owned by `MeetingRecordingSettlement`, which re-fetches the saved row and removes the lock only after verifying a completed meeting `Transcription` for that artifact folder. See the lock deletion authority rule in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md#lock-deletion-authority).
 
+Recovery discovery keeps the size check for larger audio files and verifies decodable frames in smaller files so playable short recordings still appear.
+
 Declining the prompt **keeps** the lock file and audio — the user can retry recovery later from a Settings affordance ("Pending recovery: 1 partial recording").
 
 Startup also reconciles processing meeting rows left behind by an interrupted finalization. That reconciliation must distinguish a stale row from work owned by another live Sotto process: a readable lock at the row's artifact folder with a live PID protects the row, even when the new process has no local queue entry for it. An unowned processing row may move to a retryable error only through an atomic compare-and-set from `processing`, so a concurrent successful finalization cannot be overwritten. Retry and recovery first claim the folder by rewriting the lock with their PID and a unique optional `finalizationLeaseId`. A present but unreadable lock (corrupt or zero-byte) is treated as dead evidence so Retry is not bricked. A future-schema lock whose peeked PID is still alive is left alone. Claiming and reconciliation share a per-folder advisory mutex; only one can win, and failed finalization restores the prior lock only if the same lease still owns it.

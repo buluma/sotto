@@ -309,6 +309,8 @@ Audio files are kept forever by default. Settings > Storage exposes a meeting au
 
 Scheduled retention only detaches audio for completed meeting rows with stored audio paths. Retention age uses `audioRetentionStartedAt ?? createdAt` for both database selection and policy evaluation. Imported historical meetings therefore receive a fresh managed-audio window without changing their library chronology. Split eligibility uses the same clock. Retention skips any session folder that still has `recording.lock`, live or dead PID, because those files are active or recoverable recording input. Crash-recovered meetings are protected while recovery runs by the claiming process PID and finalization lease; once the lock is removed and the recovered row is completed, normal retention applies. The same lock guard protects manual cleanup: both `TranscriptionAssetCleanup` and the `clear-meeting-audio` CLI refuse to remove a session folder while a `recording.lock` is present, including dead-owner `awaitingTranscription` locks whose audio is still queued for background transcription (back-to-back meeting recording).
 
+Recovery discovery checks short nonempty source files for decodable audio before deciding whether to offer them for recovery.
+
 If bulk cleanup stops after removing some audio, it detaches the playback paths for those files under the same media mutation lease, keeps the other playback references, and reports the removal error.
 
 ### External recording import

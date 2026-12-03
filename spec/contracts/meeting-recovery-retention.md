@@ -65,7 +65,7 @@ Stop, discard, and failed-start cleanup share one in-process settlement owner. C
 
 Use the narrow predicate that matches the operation:
 
-- Recovery orphan discovery: valid/readable lock plus dead owner PID, or an exact same-process lease token recorded as relinquished after restoration failed.
+- Recovery orphan discovery: valid/readable lock plus dead owner PID, or an exact same-process lease token recorded as relinquished after restoration failed. Discovery offers sessions with a completed row or a source of at least 4 KiB. For smaller nonempty sources, it checks whether any audio frames can be decoded. Discovery leaves audio and locks intact.
 - Processing-row reconciliation protection: a current-process queue entry or a valid/readable lock at the row's artifact folder plus live owner PID.
 - Active-session CLI refusal: valid/readable lock plus live owner PID, or stricter readable-session checks for clear-all operations.
 - Automatic destructive sweep safety: any file named `recording.lock` in the session folder, whether it is parseable or not.
