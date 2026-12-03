@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 ## Unreleased
 
 - Calendar inspection includes direct Google Calendar events when the account is connected in Sotto. Calendar health reports availability from either Google Calendar or EventKit.
-- If `history clear-meeting-audio` fails after removing some files, it detaches the database paths for the audio already removed and still reports the failure.
+- If `history clear-meeting-audio` fails after removing some files, it detaches the database paths for the audio already removed and still reports the failure. A successful clear also detaches paths stored through a symlinked recordings folder.
 
 ## [6.0.1] — 2026-10-06 (bundled with Sotto 0.1.8)
 

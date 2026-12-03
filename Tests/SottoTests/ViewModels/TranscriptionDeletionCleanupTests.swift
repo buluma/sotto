@@ -312,6 +312,34 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         }
     }
 
+    func testSuccessfulBulkCleanupDetachesAudioStoredThroughFolderAlias() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = sandbox.appendingPathComponent("recordings", isDirectory: true)
+        let alias = sandbox.appendingPathComponent("alias", isDirectory: true)
+        let folder = root.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data("audio".utf8).write(to: audio)
+        let database = try DatabaseManager()
+        let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+        let storedAudio = alias.appendingPathComponent("session", isDirectory: true)
+            .appendingPathComponent(audio.lastPathComponent)
+        let meeting = Transcription(
+            fileName: "session", filePath: storedAudio.path, status: .completed, sourceType: .meeting)
+        try repository.save(meeting)
+
+        let cleared = try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repository, fileManager: .default
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertEqual(cleared, [meeting.id])
+        XCTAssertNil(try XCTUnwrap(repository.fetch(id: meeting.id)).filePath)
+    }
+
     func testBulkMeetingAudioCleanupRemovesManagedNonStandardAudioFiles() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

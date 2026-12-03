@@ -924,7 +924,7 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         under directoryPath: String, matching paths: Set<String>?
     ) throws -> [UUID] {
         let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
-        let rootPath = paths == nil ? root.path : root.resolvingSymlinksInPath().path
+        let resolvedRootPath = root.resolvingSymlinksInPath().path
         let removedPaths = paths.map { Set($0.map(Self.audioPathResolvingParent)) }
         return try dbQueue.write { db in
             let now = Date()
@@ -936,15 +936,17 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
             var clearedIDs: [UUID] = []
             for var transcription in meetings {
                 guard let filePath = transcription.filePath else { continue }
-                let target =
-                    removedPaths == nil
-                    ? URL(fileURLWithPath: filePath).standardizedFileURL.path
-                    : Self.audioPathResolvingParent(filePath)
-                guard target.hasPrefix(rootPath + "/"),
-                    removedPaths?.contains(target) ?? true
-                else {
-                    continue
+                let resolvedTarget = Self.audioPathResolvingParent(filePath)
+                let matches: Bool
+                if let removedPaths {
+                    matches = resolvedTarget.hasPrefix(resolvedRootPath + "/") && removedPaths.contains(resolvedTarget)
+                } else {
+                    // Keep the literal match: an alias whose session folder is gone cannot be resolved.
+                    let literalTarget = URL(fileURLWithPath: filePath).standardizedFileURL.path
+                    matches =
+                        literalTarget.hasPrefix(root.path + "/") || resolvedTarget.hasPrefix(resolvedRootPath + "/")
                 }
+                guard matches else { continue }
                 if transcription.meetingArtifactFolderPath == nil {
                     transcription.meetingArtifactFolderPath = Self.artifactFolderPath(forAudioPath: filePath)
                 }
