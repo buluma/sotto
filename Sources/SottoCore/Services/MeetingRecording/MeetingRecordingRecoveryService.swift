@@ -126,22 +126,9 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
         self.recordingDurationProvider = recordingDurationProvider
     }
 
-    /// Minimum size (bytes) for either `microphone-raw.m4a` or `system-raw.m4a` to
-    /// be considered worth offering recovery on. AAC fragmented-MP4 init
-    /// headers (no audio frames) are ~557 bytes; even a fraction of a second
-    /// of compressed audio is several KB. The threshold is comfortably above
-    /// the empty-header floor and well below any meaningful recording.
-    ///
-    /// Sessions whose audio is at or below this floor were almost always
-    /// killed within a second of `MeetingRecordingService.startRecording`
-    /// writing the lock file but before any real audio frames were captured -
-    /// e.g., a force-quit, hard crash, or rapid dev-cycle restart. Surfacing
-    /// these as "interrupted recordings" alarms the user over data that
-    /// never existed and where `recover()` would error with
-    /// `noRecoverableAudio` regardless. Filtering at discovery is cheaper
-    /// (size stat, no AVFoundation load) and preserves the existing public
-    /// contract: every entry returned here is something `recover()` has a
-    /// chance of producing a transcription from.
+    /// Size (bytes) at which discovery can offer recovery without opening the audio.
+    /// A smaller file may be an AAC initialization header left after a crash
+    /// or a short recording with real audio frames, so probe it before deciding.
     public static let minViableAudioBytes: Int = 4 * 1024
 
     public func discoverPendingRecoveries() async throws -> [MeetingRecordingLockFile] {
@@ -152,6 +139,7 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
         var viable: [MeetingRecordingLockFile] = []
         viable.reserveCapacity(candidates.count)
         for lock in candidates {
+            try Task.checkCancellation()
             if let folderURL = lock.folderURL,
                 MeetingAudioWriterFinalizationRegistry.contains(folderURL: folderURL)
             {
@@ -161,7 +149,7 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
                 continue
             }
             do {
-                if try canOfferRecovery(for: lock) {
+                if try await canOfferRecovery(for: lock) {
                     viable.append(lock)
                 } else {
                     logger.info(
@@ -175,28 +163,42 @@ public final class MeetingRecordingRecoveryService: MeetingRecordingRecoveryServ
                 viable.append(lock)
             }
         }
+        try Task.checkCancellation()
         return viable
     }
 
-    private func canOfferRecovery(for lock: MeetingRecordingLockFile) throws -> Bool {
+    private func canOfferRecovery(for lock: MeetingRecordingLockFile) async throws -> Bool {
         guard let folderURL = lock.folderURL else { return false }
         if try existingCompletedTranscription(in: folderURL) != nil {
             return true
         }
-        return hasViableAudio(in: lock)
+        return await hasViableAudio(in: folderURL)
     }
 
-    private func hasViableAudio(in lock: MeetingRecordingLockFile) -> Bool {
-        guard let folderURL = lock.folderURL else { return false }
+    private func hasViableAudio(in folderURL: URL) async -> Bool {
         let microphoneAudio = MeetingArtifactAudioFileNames.resolveRawMicrophoneURL(
             in: folderURL,
             fileManager: fileManager)
         let systemAudio = MeetingArtifactAudioFileNames.resolveRawSystemURL(
             in: folderURL,
             fileManager: fileManager)
-        let micSize = microphoneAudio.exists ? fileSize(at: microphoneAudio.url) : 0
-        let sysSize = systemAudio.exists ? fileSize(at: systemAudio.url) : 0
-        return max(micSize, sysSize) >= Self.minViableAudioBytes
+        let sources = [microphoneAudio, systemAudio].filter { $0.exists }
+            .map { (url: $0.url, size: fileSize(at: $0.url)) }
+        if sources.contains(where: { $0.size >= Self.minViableAudioBytes }) {
+            return true
+        }
+        let shortSources = sources.filter { $0.size > 0 }.map { $0.url }
+        guard !shortSources.isEmpty else { return false }
+
+        return await Task.detached(priority: .utility) {
+            shortSources.contains { url in
+                guard let file = try? AVAudioFile(forReading: url),
+                    let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1),
+                    (try? file.read(into: buffer)) != nil
+                else { return false }
+                return buffer.frameLength > 0
+            }
+        }.value
     }
 
     public func recover(_ lock: MeetingRecordingLockFile) async throws -> Transcription {

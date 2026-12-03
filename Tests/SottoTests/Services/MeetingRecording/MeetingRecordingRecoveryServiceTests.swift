@@ -1467,6 +1467,42 @@ final class MeetingRecordingRecoveryServiceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: viable.folderURL.path))
     }
 
+    func testDiscoverKeepsShortPlayableAudioBelowSizeThreshold() async throws {
+        let session = try makeEmptyStubSession()
+        for name in [MeetingArtifactAudioFileNames.rawMicrophone, MeetingArtifactAudioFileNames.rawSystem] {
+            try FileManager.default.removeItem(at: session.folderURL.appendingPathComponent(name))
+        }
+        let writer = try MeetingAudioStorageWriter(folderURL: session.folderURL)
+        let format = try XCTUnwrap(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)
+        )
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+        buffer.frameLength = buffer.frameCapacity
+        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+        for frame in 0..<Int(buffer.frameLength) {
+            samples[frame] = Float(sin(2 * Double.pi * 440 * Double(frame) / 48_000) * 0.1)
+        }
+        try writer.write(buffer, source: .microphone)
+        let report = await withCheckedContinuation { continuation in
+            writer.finalize { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(report.failedSources.isEmpty)
+
+        let microphone = writer.microphoneAudioURL
+        let size = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: microphone.path)[.size] as? NSNumber
+        ).intValue
+        XCTAssertGreaterThan(size, 0)
+        XCTAssertLessThan(size, MeetingRecordingRecoveryService.minViableAudioBytes)
+        let duration = try await playableAudioDuration(at: microphone)
+        XCTAssertGreaterThan(duration, 0)
+
+        let pending = try await recoveryService.discoverPendingRecoveries()
+
+        XCTAssertEqual(pending.map(\.sessionId), [session.lock.sessionId])
+        XCTAssertEqual(try lockStore.read(folderURL: session.folderURL), session.lock)
+    }
+
     func testDiscoverFiltersOnlyEmptySessionsInMixedBatch() async throws {
         let viable = try makeRecoverableSession()
         let stub = try makeEmptyStubSession()
@@ -1569,9 +1605,7 @@ final class MeetingRecordingRecoveryServiceTests: XCTestCase {
     }
 
     private func writeStubAudio(to url: URL) throws {
-        // 600 bytes - comfortably above an empty file but well under
-        // `minViableAudioBytes`. The exact byte content is irrelevant; we
-        // only care that the file size is below the recovery threshold.
+        // A nonempty, malformed placeholder exercises the decoder below the size threshold.
         try Data(count: 600).write(to: url)
     }
 
