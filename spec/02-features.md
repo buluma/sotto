@@ -1565,6 +1565,8 @@ Internal data model improvements, reliability fixes, and open-source release. No
 
 **What:** Replaced the single `chatMessages` JSON field on `transcriptions` with a dedicated `chat_conversations` table. Each transcription can now have multiple named conversations with independent history.
 
+A reply can finish in the background after switching conversations. If the user returns before it finishes and the conversation is still idle with the same history, the saved reply appears in the open chat and is included in the next question’s context.
+
 **Migration:** Existing `chatMessages` data migrated to new table with auto-derived titles. Legacy column nulled out but kept for backward compat.
 
 **Schema:** New `chat_conversations` table with FK → `transcriptions` (CASCADE delete). See `spec/01-data-model.md`.

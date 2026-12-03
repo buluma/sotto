@@ -1325,6 +1325,85 @@ final class TranscriptChatViewModelTests: XCTestCase {
         XCTAssertEqual(finalPersist?.messages?.last?.content, "will persist")
     }
 
+    func testDetachedReplyUpdatesOpenConversationBeforeNextSend() async throws {
+        let transcriptionId = UUID()
+        viewModel.loadTranscript("Transcript", transcriptionId: transcriptionId)
+        let (firstStream, firstReply) = AsyncThrowingStream<String, Error>.makeStream()
+        mockService.chatStreamOverride = firstStream
+        viewModel.inputText = "First question"
+        viewModel.sendMessage()
+        let original = try XCTUnwrap(viewModel.currentConversation)
+        viewModel.newChat()
+        viewModel.switchConversation(original)
+        viewModel.inputText = "Second question"
+        firstReply.yield("First answer")
+        firstReply.finish()
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while mockConversationRepo.updateMessagesCalls.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(try mockConversationRepo.fetch(id: original.id)?.messages?.last?.content, "First answer")
+        XCTAssertEqual(viewModel.currentConversation?.messages?.last?.content, "First answer")
+        XCTAssertEqual(viewModel.messages.map(\.content), ["First question", "First answer"])
+        XCTAssertEqual(viewModel.inputText, "Second question")
+
+        viewModel.switchConversation(original)
+        XCTAssertEqual(viewModel.messages.map(\.content), ["First question", "First answer"])
+        viewModel.inputText = "Second question"
+        let (secondStream, secondReply) = AsyncThrowingStream<String, Error>.makeStream()
+        mockService.chatStreamOverride = secondStream
+        viewModel.sendMessage()
+        secondReply.yield("Second answer")
+        secondReply.finish()
+        let secondDeadline = ContinuousClock.now + .seconds(2)
+        while viewModel.isStreaming, ContinuousClock.now < secondDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(mockService.lastChatHistory?.map(\.content), ["First question", "First answer"])
+        XCTAssertEqual(
+            try mockConversationRepo.fetch(id: original.id)?.messages?.map(\.content),
+            ["First question", "First answer", "Second question", "Second answer"]
+        )
+    }
+
+    func testDetachedReplyDoesNotOverwriteNewerTurnAfterOpeningAnotherTranscript() async throws {
+        viewModel.loadTranscript("Transcript", transcriptionId: UUID())
+        let (firstStream, firstReply) = AsyncThrowingStream<String, Error>.makeStream()
+        mockService.chatStreamOverride = firstStream
+        viewModel.inputText = "First question"
+        viewModel.sendMessage()
+        let original = try XCTUnwrap(viewModel.currentConversation)
+        let startDeadline = ContinuousClock.now + .seconds(2)
+        while mockService.chatCallCount == 0, ContinuousClock.now < startDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(mockService.chatCallCount, 1)
+
+        viewModel.newChat()
+        viewModel.switchConversation(original)
+        let (secondStream, secondReply) = AsyncThrowingStream<String, Error>.makeStream()
+        mockService.chatStreamOverride = secondStream
+        viewModel.inputText = "Second question"
+        viewModel.sendMessage()
+        viewModel.loadTranscript("Another transcript", transcriptionId: UUID())
+        secondReply.finish()
+        firstReply.yield("Late answer")
+        firstReply.finish()
+
+        let saveDeadline = ContinuousClock.now + .seconds(2)
+        while !mockConversationRepo.fetchCalls.contains(original.id), ContinuousClock.now < saveDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(mockConversationRepo.fetchCalls.contains(original.id))
+        XCTAssertEqual(
+            try mockConversationRepo.fetch(id: original.id)?.messages?.map(\.content),
+            ["First question", "Second question"]
+        )
+    }
+
     func testNavigateBackToDetachedConversationDoesNotCorruptHistory() async throws {
         let transcriptionId = UUID()
         viewModel.loadTranscript("Transcript", transcriptionId: transcriptionId)

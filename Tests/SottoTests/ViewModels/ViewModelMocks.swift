@@ -1643,6 +1643,7 @@ final class MockPromptResultRepository: PromptResultRepositoryProtocol, @uncheck
 final class MockChatConversationRepository: ChatConversationRepositoryProtocol, @unchecked Sendable {
     var conversations: [ChatConversation] = []
     var saveCalls: [ChatConversation] = []
+    var fetchCalls: [UUID] = []
     var deleteCalls: [UUID] = []
     var deleteEmptyCalls: [UUID] = []
     var updateMessagesCalls: [(id: UUID, messages: [ChatMessage]?)] = []
@@ -1660,7 +1661,8 @@ final class MockChatConversationRepository: ChatConversationRepositoryProtocol, 
     }
 
     func fetch(id: UUID) throws -> ChatConversation? {
-        conversations.first(where: { $0.id == id })
+        fetchCalls.append(id)
+        return conversations.first(where: { $0.id == id })
     }
 
     func fetchAll(transcriptionId: UUID) throws -> [ChatConversation] {
