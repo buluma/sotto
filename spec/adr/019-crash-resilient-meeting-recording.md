@@ -108,6 +108,8 @@ The original lock file embedded `schemaVersion: 1`; schema v2 distinguishes an i
 
 The current lock-file, recovery-discovery, active-session refusal, and retention-sweep safety contract is maintained in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md). In particular, automatic destructive sweeps treat any file named `recording.lock` as protective, even when the file is corrupt, zero-byte, or a future schema.
 
+When manual bulk audio cleanup stops on a removal error, it reconciles the stored playback paths for files already removed under the same media mutation lease. The caller still receives the removal error.
+
 ### 4. Phased rollout
 
 **Phase 1 (smaller, ships first):** Lock file + recovery flow only, keeping the current `AVAudioFile` writer. The recovery scan finds crashed sessions; the audio files may not be playable as-is, but the *UX surface* is in place. Phase 1 attempts repair via `AVAssetExportSession` first; if that fails, it surfaces a "partial recording detected, audio not recoverable" notice with the option to delete or keep the folder for later manual recovery.

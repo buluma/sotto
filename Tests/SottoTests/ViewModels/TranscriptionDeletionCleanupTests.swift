@@ -259,6 +259,59 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: failingAudioURL.path))
     }
 
+    func testPartialBulkCleanupDetachesOnlyRemovedAudioAndReportsFailure() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = sandbox.appendingPathComponent("recordings", isDirectory: true)
+        let alias = sandbox.appendingPathComponent("alias", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let database = try DatabaseManager()
+        let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+        var meetings: [Transcription] = []
+        for name in ["first", "second", "already-missing"] {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let audio = folder.appendingPathComponent("meeting-playback.m4a")
+            if name != "already-missing" {
+                try Data("audio".utf8).write(to: audio)
+            }
+            let storedAudio = alias.appendingPathComponent(name, isDirectory: true)
+                .appendingPathComponent(audio.lastPathComponent)
+            let meeting = Transcription(
+                fileName: name, filePath: storedAudio.path, status: .completed, sourceType: .meeting)
+            try repository.save(meeting)
+            meetings.append(meeting)
+        }
+        let fileManager = ThrowingRemoveFileManager(failingURLs: [], successfulRemovalLimit: 1)
+
+        XCTAssertThrowsError(
+            try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+                under: root.path, repository: repository, fileManager: fileManager
+            )
+        ) { error in
+            guard case TranscriptionAssetCleanupError.removalFailed = error else {
+                return XCTFail("Expected the removal error, got \(error)")
+            }
+        }
+        let removedURL = try XCTUnwrap(fileManager.removedURLs.first)
+        XCTAssertEqual(fileManager.removedURLs.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: removedURL.path))
+        for meeting in meetings {
+            let saved = try XCTUnwrap(repository.fetch(id: meeting.id))
+            if meeting.fileName == removedURL.deletingLastPathComponent().lastPathComponent {
+                XCTAssertNil(saved.filePath)
+                XCTAssertEqual(saved.meetingArtifactFolderPath, alias.appendingPathComponent(meeting.fileName).path)
+            } else {
+                XCTAssertEqual(saved.filePath, meeting.filePath)
+                if meeting.fileName != "already-missing" {
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(saved.filePath)))
+                }
+            }
+        }
+    }
+
     func testBulkMeetingAudioCleanupRemovesManagedNonStandardAudioFiles() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -463,16 +516,20 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
 
 private final class ThrowingRemoveFileManager: FileManager {
     private let failingPaths: Set<String>
+    private let successfulRemovalLimit: Int?
+    private(set) var removedURLs: [URL] = []
 
-    init(failingURLs: [URL]) {
+    init(failingURLs: [URL], successfulRemovalLimit: Int? = nil) {
         failingPaths = Set(failingURLs.map { $0.standardizedFileURL.path })
+        self.successfulRemovalLimit = successfulRemovalLimit
         super.init()
     }
 
     override func removeItem(at url: URL) throws {
-        if failingPaths.contains(url.standardizedFileURL.path) {
+        if failingPaths.contains(url.standardizedFileURL.path) || removedURLs.count == successfulRemovalLimit {
             throw CocoaError(.fileWriteNoPermission)
         }
         try super.removeItem(at: url)
+        removedURLs.append(url)
     }
 }
