@@ -35,6 +35,44 @@ private final class DictationHistoryTelemetrySpy: TelemetryServiceProtocol, @unc
 
 @MainActor
 final class DictationHistoryViewModelTests: XCTestCase {
+    func testExportAudioReplacesExistingFileAndPreservesSource() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("dictation.wav")
+        let destination = directory.appendingPathComponent("export.wav")
+        let audio = Data("dictation audio".utf8)
+        try audio.write(to: source)
+        try Data("previous audio".utf8).write(to: destination)
+        let viewModel = DictationHistoryViewModel()
+
+        await viewModel.exportAudio(from: source, to: destination)
+
+        XCTAssertEqual(try Data(contentsOf: destination), audio)
+        XCTAssertEqual(try Data(contentsOf: source), audio)
+        XCTAssertNil(viewModel.audioExportError)
+    }
+
+    func testExportAudioReportsUnwritableDestination() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("dictation.wav")
+        let blocked = directory.appendingPathComponent("not-a-folder")
+        let destination = blocked.appendingPathComponent("export.wav")
+        let audio = Data("dictation audio".utf8)
+        let existing = Data("existing file".utf8)
+        try audio.write(to: source)
+        try existing.write(to: blocked)
+        let viewModel = DictationHistoryViewModel()
+
+        await viewModel.exportAudio(from: source, to: destination)
+
+        XCTAssertNotNil(viewModel.audioExportError)
+        XCTAssertEqual(try Data(contentsOf: source), audio)
+        XCTAssertEqual(try Data(contentsOf: blocked), existing)
+    }
+
     var viewModel: DictationHistoryViewModel!
     var mockRepo: MockDictationRepository!
 
