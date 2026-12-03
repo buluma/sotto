@@ -126,6 +126,41 @@ final class CLIHelpersTests: XCTestCase {
         }
     }
 
+    func testFindTranscriptionAndMeetingByUnicodeFilename() throws {
+        let db = try DatabaseManager()
+        let repo = TranscriptionRepository(dbQueue: db.dbQueue)
+        let meeting = Transcription(fileName: "Équipe.m4a", status: .completed, sourceType: .meeting)
+        try repo.save(meeting)
+        try repo.save(Transcription(fileName: "Equipe.m4a", status: .completed))
+
+        for name in ["Équipe.m4a", "éQUIPE.M4A", "E\u{301}quipe.m4a"] {
+            XCTAssertEqual(try findTranscription(id: name, repo: repo).id, meeting.id)
+            XCTAssertEqual(try findMeeting(idOrName: name, repo: repo).id, meeting.id)
+        }
+    }
+
+    func testUnicodeFilenameLookupPreservesAmbiguityAndMeetingSourceFilter() throws {
+        let db = try DatabaseManager()
+        let repo = TranscriptionRepository(dbQueue: db.dbQueue)
+        let meeting = Transcription(fileName: "Équipe.m4a", status: .completed, sourceType: .meeting)
+        try repo.save(meeting)
+        try repo.save(Transcription(fileName: "équipe.m4a", status: .completed, sourceType: .file))
+
+        XCTAssertThrowsError(try findTranscription(id: "Équipe.m4a", repo: repo)) { error in
+            guard case CLILookupError.ambiguous = error else {
+                return XCTFail("Expected ambiguity, got \(error)")
+            }
+        }
+        XCTAssertEqual(try findMeeting(idOrName: "équipe.m4a", repo: repo).id, meeting.id)
+
+        try repo.save(Transcription(fileName: "équipe.m4a", status: .completed, sourceType: .meeting))
+        XCTAssertThrowsError(try findMeeting(idOrName: "Équipe.m4a", repo: repo)) { error in
+            guard case CLILookupError.ambiguous = error else {
+                return XCTFail("Expected ambiguity, got \(error)")
+            }
+        }
+    }
+
     func testFindTranscriptionThrowsEmptyIDError() throws {
         let db = try DatabaseManager()
         let repo = TranscriptionRepository(dbQueue: db.dbQueue)

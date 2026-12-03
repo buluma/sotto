@@ -161,7 +161,6 @@ func findTranscription(id: String, repo: TranscriptionRepository) throws -> Tran
         return t
     }
 
-    let lowered = trimmed.lowercased()
     if let prefix = uuidPrefixSearchKey(trimmed) {
         let matches = try repo.fetchByIDPrefix(prefix)
 
@@ -171,7 +170,7 @@ func findTranscription(id: String, repo: TranscriptionRepository) throws -> Tran
         }
     }
 
-    let nameMatches = try repo.fetchByFileName(lowered)
+    let nameMatches = try repo.fetchByFileName(trimmed)
     if nameMatches.count == 1 { return nameMatches[0] }
     if nameMatches.count > 1 {
         throw CLILookupError.ambiguous("Multiple transcriptions named '\(trimmed)'. Use ID instead.")
