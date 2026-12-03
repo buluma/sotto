@@ -580,17 +580,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
     ) throws -> [Transcription] {
         let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        var sql = "lower(fileName) = lower(?)"
-        var arguments: [String] = [trimmed]
-        if let sourceType {
-            sql = "sourceType = ? AND \(sql)"
-            arguments.insert(sourceType.rawValue, at: 0)
-        }
         return try dbQueue.read { db in
-            try Transcription
-                .filter(sql: sql, arguments: StatementArguments(arguments))
-                .order(Transcription.Columns.createdAt.desc)
-                .fetchAll(db)
+            var request = Transcription.filter(
+                Transcription.Columns.fileName.collating(.caseInsensitiveCompare) == trimmed
+            )
+            if let sourceType {
+                request = request.filter(Transcription.Columns.sourceType == sourceType.rawValue)
+            }
+            return try request.order(Transcription.Columns.createdAt.desc).fetchAll(db)
         }
     }
 

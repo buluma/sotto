@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 ## Unreleased
 
 - Calendar inspection includes direct Google Calendar events when the account is connected in Sotto. Calendar health reports availability from either Google Calendar or EventKit.
+- Transcription and meeting filename lookup uses Unicode case-insensitive matching. Multiple matching recordings still require an ID.
 
 ## [6.0.1] — 2026-10-06 (bundled with Sotto 0.1.8)
 
