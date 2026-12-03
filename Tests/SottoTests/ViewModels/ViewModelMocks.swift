@@ -365,7 +365,9 @@ final class MockTranscriptionRepository: TranscriptionRepositoryProtocol, @unche
     }
 
     @discardableResult
-    func clearStoredAudioPathsForMeetingTranscriptions(under directoryPath: String) throws -> [UUID] {
+    func clearStoredAudioPathsForMeetingTranscriptions(
+        under directoryPath: String, matching paths: Set<String>?
+    ) throws -> [UUID] {
         let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL.path
         var clearedIDs: [UUID] = []
         for i in transcriptions.indices {
@@ -373,7 +375,7 @@ final class MockTranscriptionRepository: TranscriptionRepositoryProtocol, @unche
                 let filePath = transcriptions[i].filePath
             else { continue }
             let target = URL(fileURLWithPath: filePath).standardizedFileURL.path
-            guard target.hasPrefix(root + "/") else { continue }
+            guard target.hasPrefix(root + "/"), paths?.contains(target) ?? true else { continue }
             transcriptions[i].meetingArtifactFolderPath =
                 transcriptions[i].meetingArtifactFolderPath
                 ?? URL(fileURLWithPath: filePath).deletingLastPathComponent().standardizedFileURL.path
