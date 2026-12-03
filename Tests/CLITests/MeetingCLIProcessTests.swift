@@ -14,7 +14,7 @@ final class MeetingCLIProcessTests: XCTestCase {
             .appendingPathComponent("sotto-cli")
         XCTAssertTrue(
             FileManager.default.isExecutableFile(atPath: executable.path),
-            "Build sotto-cli first or set SOTTO_CLI_TEST_EXECUTABLE to its absolute path."
+            "Build sotto-cli or set SOTTO_CLI_TEST_EXECUTABLE to a binary with the same build configuration."
         )
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("meeting-cli-process-\(UUID().uuidString)", isDirectory: true)
@@ -41,7 +41,7 @@ final class MeetingCLIProcessTests: XCTestCase {
             try TranscriptionRepository(dbQueue: db.dbQueue).save(meeting)
         }
 
-        func run(_ arguments: [String], expectedStatus: Int32 = 0) throws -> String {
+        func run(_ arguments: [String], expectedStatus: Int32 = 0, traceSQL: Bool = false) throws -> String {
             let process = Process()
             process.executableURL = executable
             process.arguments = ["meetings"] + arguments + ["--database", database.path]
@@ -49,7 +49,7 @@ final class MeetingCLIProcessTests: XCTestCase {
             process.environment = ProcessInfo.processInfo.environment.merging([
                 "SOTTO_TELEMETRY": "0",
                 "SOTTO_DEBUG_APP_STATE_DIR": root.appendingPathComponent("state").path,
-                "SOTTO_DEBUG_SQL": "0",
+                "SOTTO_DEBUG_SQL": traceSQL ? "1" : "0",
             ]) { _, isolated in isolated }
             process.standardInput = FileHandle.nullDevice
             // File-backed output cannot fill a pipe while the parent waits for termination.
@@ -76,6 +76,12 @@ final class MeetingCLIProcessTests: XCTestCase {
             let diagnostics = try String(contentsOf: stderrURL, encoding: .utf8)
             XCTAssertEqual(process.terminationReason, .exit, diagnostics)
             XCTAssertEqual(process.terminationStatus, expectedStatus, "\(arguments): \(diagnostics)\n\(output)")
+            #if DEBUG
+            if traceSQL {
+                XCTAssertTrue(diagnostics.contains("SQL: "), diagnostics)
+                XCTAssertFalse(output.contains("SQL: "), output)
+            }
+            #endif
             return output
         }
         func json(_ text: String) throws -> [String: Any] {
@@ -83,7 +89,7 @@ final class MeetingCLIProcessTests: XCTestCase {
         }
 
         let id = meeting.id.uuidString
-        let shown = try json(run(["show", id, "--json"]))
+        let shown = try json(run(["show", id, "--json"], traceSQL: true))
         XCTAssertEqual(shown["id"] as? String, id)
         XCTAssertEqual(shown["transcript"] as? String, transcript)
         let updated = try json(run(["notes", "set", id, "--text", notes, "--json"]))

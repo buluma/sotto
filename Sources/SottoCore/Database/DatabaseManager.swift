@@ -80,7 +80,7 @@ public final class DatabaseManager: Sendable {
                     if case .statement(let statement) = event,
                         let sql = Self.safeSQLTrace(statement.sql)
                     {
-                        print("SQL: \(sql)")
+                        try? FileHandle.standardError.write(contentsOf: Data("SQL: \(sql)\n".utf8))
                     }
                 }
             }

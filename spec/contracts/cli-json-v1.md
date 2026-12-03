@@ -38,7 +38,7 @@ Bare `transcribe` and `retranscribe` use Parakeet. Explicit `--engine app-defaul
 
 - JSON payloads are written to stdout for the command's documented JSON stdout mode.
 - Export-style commands can also write JSON files. For those commands, `--format json` alone may write a file and print the path; use the command's documented stdout mode from `sotto-cli spec --json` when a caller needs parseable JSON on stdout. For `meetings export`, that mode is `--stdout --format json`.
-- Human progress/status is written to stderr.
+- Human progress/status and opt-in debug SQL traces are written to stderr.
 - JSON uses ISO-8601 dates, sorted keys, and pretty printing through the shared encoder.
 - `sotto-cli spec --json` is the installed binary's machine-readable command catalog, with `cliVersion`, per-command `readOnly`/`jsonMode`, arguments, options, output summaries, and supported config keys. It is not a JSON Schema for each payload or a side-effect sandbox. Family-level `readOnly: false` can include a non-repairing default invocation (`health`); read commands may still initialize directories or migrate an older supported schema when opening the database.
 - `search --json` returns an array of segment hits with `transcriptionId`, `title`, ISO-8601 `recordedAt`, `source`, `seq`, nullable `startMs` and `speaker`, `snippet`, and nullable `rank`. CJK substring-fallback hits use `rank: null`. Local-file `title` values use an explicit title override when present, otherwise the original media filename; transcript-derived opening words do not replace the source filename.
