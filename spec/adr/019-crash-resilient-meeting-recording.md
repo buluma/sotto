@@ -94,6 +94,8 @@ On `AppDelegate.applicationDidFinishLaunching`, a recovery scanner walks `meetin
 4. Persist/update the `Transcription` record with a `recoveredFromCrash: true` flag (new column or boolean in metadata).
 5. Delete `recording.lock` after successful save.
 
+Before rebuilding playback, recovery writes the notes sidecar from the saved notes of an existing incomplete Library row, including explicit clears. When there is no existing row, recovery initializes notes from the lock.
+
 The marker deletion step is owned by `MeetingRecordingSettlement`, which re-fetches the saved row and removes the lock only after verifying a completed meeting `Transcription` for that artifact folder. See the lock deletion authority rule in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md#lock-deletion-authority).
 
 Declining the prompt **keeps** the lock file and audio — the user can retry recovery later from a Settings affordance ("Pending recovery: 1 partial recording").
