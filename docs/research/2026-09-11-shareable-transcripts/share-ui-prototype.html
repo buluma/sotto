@@ -1065,13 +1065,13 @@
       const labels = [];
       if (state.transcriptOptions.speakers) labels.push(speaker);
       if (state.transcriptOptions.timestamps) labels.push(time);
-      return labels.length ? `<strong>${labels.join(' · ')}</strong>: ` : '';
+      return labels.length ? `<strong>${escapeHTML(labels.join(' · '))}</strong>: ` : '';
     }
 
     function transcriptHeader(speaker, time, options = state.transcriptOptions) {
       const labels = [];
-      if (options.speakers) labels.push(`<span>${speaker}</span>`);
-      if (options.timestamps) labels.push(`<time>${time}</time>`);
+      if (options.speakers) labels.push(`<span>${escapeHTML(speaker)}</span>`);
+      if (options.timestamps) labels.push(`<time>${escapeHTML(time)}</time>`);
       return labels.length ? `<header>${labels.join('')}</header>` : '';
     }
 
@@ -1175,7 +1175,7 @@
     function transcriptDetail() {
       return `<section class="content-area">
         <header class="content-toolbar">
-          <div class="toolbar-title"><strong>${meeting.title}</strong><span>Meeting · Sep 10 · 42 min · 3 speakers</span></div>
+          <div class="toolbar-title"><strong>${escapeHTML(meeting.title)}</strong><span>Meeting · Sep 10 · 42 min · 3 speakers</span></div>
           <div class="toolbar-actions">
             <button class="button">Copy Meeting</button>
             <button class="button">Export</button>
@@ -1183,7 +1183,7 @@
           </div>
         </header>
         <div class="detail">
-          <h2>${meeting.title}</h2>
+          <h2>${escapeHTML(meeting.title)}</h2>
           <div class="metadata">Yesterday at 10:00 AM · Captured locally</div>
           <div class="section-tabs" role="tablist" aria-label="Meeting content">
             <button class="section-tab active" role="tab" aria-selected="true">Summary</button>
@@ -1191,7 +1191,7 @@
             <button class="section-tab" role="tab" aria-selected="false">Transcript</button>
           </div>
           ${state.localChanged && state.shareStatus === 'out of date' ? '<div class="notice">Local summary edited. The shared page still contains the previous snapshot.</div>' : ''}
-          <p class="summary-lead">${state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary}</p>
+          <p class="summary-lead">${escapeHTML(state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary)}</p>
           <h3>Decisions</h3>
           <ul class="clean-list">
             <li>Keep the September scope focused on export reliability.</li>
@@ -1211,11 +1211,11 @@
       if (!chosen.length) return '<div class="empty-preview"><div><strong>Nothing selected</strong><br>Choose at least one text section to publish.</div></div>';
       return `<div class="recipient-card">
         <div class="shared-mark">Shared from Sotto</div>
-        <h3>${meeting.title}</h3>
-        <div class="provenance">Text snapshot · ${draftExpiryPhrase()} · Audio not uploaded</div>
-        ${state.selection.summary ? `<h4>Summary</h4><p>${state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary}</p>` : ''}
-        ${state.selection.notes ? `<h4>Notes</h4><ul>${meeting.notes.map(note => `<li>${note}</li>`).join('')}</ul>` : ''}
-        ${state.selection.transcript ? `<h4>Transcript excerpt</h4><p>${transcriptPrefix(meeting.transcript[0][0], meeting.transcript[0][1])}${meeting.transcript[0][2]}</p>` : ''}
+        <h3>${escapeHTML(meeting.title)}</h3>
+        <div class="provenance">Text snapshot · ${escapeHTML(draftExpiryPhrase())} · Audio not uploaded</div>
+        ${state.selection.summary ? `<h4>Summary</h4><p>${escapeHTML(state.localChanged ? meeting.summary.replace('Friday', 'Thursday') : meeting.summary)}</p>` : ''}
+        ${state.selection.notes ? `<h4>Notes</h4><ul>${meeting.notes.map(note => `<li>${escapeHTML(note)}</li>`).join('')}</ul>` : ''}
+        ${state.selection.transcript ? `<h4>Transcript excerpt</h4><p>${transcriptPrefix(meeting.transcript[0][0], meeting.transcript[0][1])}${escapeHTML(meeting.transcript[0][2])}</p>` : ''}
       </div>`;
     }
 
@@ -1239,7 +1239,7 @@
                 <div class="choice-row disabled"><span aria-hidden="true">—</span><span><strong>Audio</strong><small class="never">Never included or uploaded</small></span></div>
               </div>
               ${isUpdate
-                ? `<div class="expiry-row"><span>Link expires</span><strong>${publishedExpiryPhrase()}</strong></div><p class="sheet-foot-note">Content updates keep the existing expiration. Change it separately from Shared.</p>`
+                ? `<div class="expiry-row"><span>Link expires</span><strong>${escapeHTML(publishedExpiryPhrase())}</strong></div><p class="sheet-foot-note">Content updates keep the existing expiration. Change it separately from Shared.</p>`
                 : `<div class="expiry-row"><label for="expiry">Link expires</label><select id="expiry" data-expiry><option${state.expiryPreset === '1 hour' ? ' selected' : ''}>1 hour</option><option${state.expiryPreset === '24 hours' ? ' selected' : ''}>24 hours</option><option${state.expiryPreset === '7 days' ? ' selected' : ''}>7 days</option><option${state.expiryPreset === '30 days' ? ' selected' : ''}>30 days</option><option${state.expiryPreset === 'Custom…' ? ' selected' : ''}>Custom…</option></select></div>${state.expiryPreset === 'Custom…' ? `<div class="expiry-custom"><label for="custom-expiry">Exact date and time, within 90 days</label><input id="custom-expiry" type="datetime-local" min="2026-09-11T20:45" max="2026-12-10T20:45" value="${escapeHTML(state.customExpiry)}" data-custom-expiry required></div>` : ''}`}
               <p class="privacy-line"><strong>This encrypted text copy will leave your Mac.</strong> Anyone with the full link can read and forward it.</p>
             </div>
@@ -1270,7 +1270,7 @@
           <h2 id="published-title">${updated ? 'Shared page updated' : 'Link published'}</h2>
           <p>${updated ? `Snapshot v${state.version} is now available at the same link. Its expiration did not change.` : 'This is a separate encrypted snapshot. Later edits to your Library item will not appear automatically.'}</p>
           <div class="link-box"><code>${shareURL()}</code><button class="button" data-action="COPY_LINK">${state.linkCopied ? 'Copied' : 'Copy'}</button></div>
-          <div class="success-facts"><div><strong>${ShareModel.selectedNames(confirmed.selection).join(' + ')}</strong><span>Included</span></div><div><strong>${confirmed.expiry}</strong><span>Expires</span></div><div><strong>Not uploaded</strong><span>Audio</span></div></div>
+          <div class="success-facts"><div><strong>${ShareModel.selectedNames(confirmed.selection).join(' + ')}</strong><span>Included</span></div><div><strong>${escapeHTML(confirmed.expiry)}</strong><span>Expires</span></div><div><strong>Not uploaded</strong><span>Audio</span></div></div>
         </div>
         <footer class="sheet-foot"><button class="button subtle" data-action="DISMISS_SUCCESS">Manage later</button><div class="button-row"><button class="button" data-action="VIEW_RECIPIENT">Open page</button><button class="button" data-action="NATIVE_SHARE">Share…</button><button class="button primary" data-action="COPY_LINK">Copy link</button></div></footer>
       </section></div>`;
@@ -1284,7 +1284,7 @@
           <p>The shared text and full link stay the same. The current expiration remains confirmed until this change succeeds.</p>
           <div class="expiry-row"><label for="managed-expiry">New expiration</label><select id="managed-expiry" data-expiry><option${state.expiryDraftPreset === '1 hour' ? ' selected' : ''}>1 hour</option><option${state.expiryDraftPreset === '24 hours' ? ' selected' : ''}>24 hours</option><option${state.expiryDraftPreset === '7 days' ? ' selected' : ''}>7 days</option><option${state.expiryDraftPreset === '30 days' ? ' selected' : ''}>30 days</option><option${state.expiryDraftPreset === 'Custom…' ? ' selected' : ''}>Custom…</option></select></div>
           ${state.expiryDraftPreset === 'Custom…' ? `<div class="expiry-custom"><label for="managed-custom-expiry">Exact date and time, within 90 days</label><input id="managed-custom-expiry" type="datetime-local" min="2026-09-11T20:45" max="2026-12-10T20:45" value="${escapeHTML(state.expiryDraftCustom)}" data-custom-expiry required></div>` : ''}
-          <div class="confirm-caveat">Proposed: ${expiryDraftPhrase()}<br>Currently confirmed: ${confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`}</div>
+          <div class="confirm-caveat">Proposed: ${escapeHTML(expiryDraftPhrase())}<br>Currently confirmed: ${escapeHTML(confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`)}</div>
         </div>
         <footer class="sheet-foot"><span class="sheet-foot-note">${state.online ? 'Ready to confirm' : 'Offline: the confirmed expiration will be retained'}</span><div class="button-row"><button class="button" data-action="CLOSE_DIALOG">Cancel</button><button class="button primary" data-action="SAVE_EXPIRY">Confirm expiration</button></div></footer>
       </section></div>`;
@@ -1304,7 +1304,7 @@
       return `<section class="content-area">
         <div class="shared-view">
           <header class="shared-head"><div><h2>Shared by me</h2><p>Text snapshots published from this Mac.</p></div><button class="button" data-action="OPEN_LIBRARY">Back to Library</button></header>
-          <div class="share-table"><div class="share-row"><div class="share-title"><strong>${meeting.title}</strong><span>${ShareModel.selectedNames(confirmed.selection).join(' + ')} · 18 KB encrypted</span></div><div><span class="cell-label">Created</span><br><strong>Today</strong></div><div><span class="cell-label">Expires</span><br><strong>${confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`}</strong></div><span class="status-pill ${kind}">${label}</span></div></div>
+          <div class="share-table"><div class="share-row"><div class="share-title"><strong>${escapeHTML(meeting.title)}</strong><span>${ShareModel.selectedNames(confirmed.selection).join(' + ')} · 18 KB encrypted</span></div><div><span class="cell-label">Created</span><br><strong>Today</strong></div><div><span class="cell-label">Expires</span><br><strong>${escapeHTML(confirmed.expiryPreset === 'Custom…' ? confirmed.expiry : `In ${confirmed.expiry}`)}</strong></div><span class="status-pill ${kind}">${label}</span></div></div>
           <div class="share-detail">
             <section class="share-panel"><h3>Published snapshot</h3>
               ${state.shareStatus === 'out of date' ? '<div class="notice">Your local content changed. The public page still shows the previous snapshot.</div>' : ''}
@@ -1342,11 +1342,11 @@
       if (state.serverStatus !== 'active' || !confirmed) return `<div class="blocked-page"><div class="blocked-card"><div class="blocked-symbol">×</div><h1>This shared page is no longer available</h1><p>The owner stopped sharing or the link expired. Ask them for a new link if you still need access.</p></div></div>`;
       return `<article class="web-page">
         <header class="web-brand"><strong>Sotto</strong><div class="web-actions"><button class="button" data-action="RECIPIENT_DOWNLOAD">Download Markdown</button><button class="button" data-action="RECIPIENT_COPY">Copy text</button></div></header>
-        <h1>${meeting.title}</h1>
-        <p class="web-provenance">${confirmed.revisionTimeLabel} · Snapshot v${state.version} · ${publishedExpiryPhrase()}<br>Text only. Audio was not uploaded.</p>
-        ${confirmed.selection.summary ? `<section class="web-section"><h2>Summary</h2><p>${publishedSummary(confirmed)}</p></section>` : ''}
-        ${confirmed.selection.notes ? `<section class="web-section"><h2>Notes</h2><ul>${meeting.notes.map(note => `<li>${note}</li>`).join('')}</ul></section>` : ''}
-        ${confirmed.selection.transcript ? `<section class="web-section"><h2>Transcript</h2><div class="web-transcript">${meeting.transcript.map(([speaker, time, text]) => { const header = transcriptHeader(speaker, time, confirmed.transcriptOptions); return `<article class="${header ? '' : 'without-labels'}">${header}<p>${text}</p></article>`; }).join('')}</div></section>` : ''}
+        <h1>${escapeHTML(meeting.title)}</h1>
+        <p class="web-provenance">${escapeHTML(confirmed.revisionTimeLabel)} · Snapshot v${state.version} · ${escapeHTML(publishedExpiryPhrase())}<br>Text only. Audio was not uploaded.</p>
+        ${confirmed.selection.summary ? `<section class="web-section"><h2>Summary</h2><p>${escapeHTML(publishedSummary(confirmed))}</p></section>` : ''}
+        ${confirmed.selection.notes ? `<section class="web-section"><h2>Notes</h2><ul>${meeting.notes.map(note => `<li>${escapeHTML(note)}</li>`).join('')}</ul></section>` : ''}
+        ${confirmed.selection.transcript ? `<section class="web-section"><h2>Transcript</h2><div class="web-transcript">${meeting.transcript.map(([speaker, time, text]) => { const header = transcriptHeader(speaker, time, confirmed.transcriptOptions); return `<article class="${header ? '' : 'without-labels'}">${header}<p>${escapeHTML(text)}</p></article>`; }).join('')}</div></section>` : ''}
         <p class="accuracy-note">Transcripts and generated summaries can contain errors. Confirm important details with the people involved.</p>
         <footer class="web-footer"><span>Shared privately from Sotto</span><button data-action="REPORT_SHARE">Report this share</button></footer>
       </article>`;
