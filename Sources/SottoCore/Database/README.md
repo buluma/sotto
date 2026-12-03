@@ -70,7 +70,7 @@ Transcription completion uses `savePreservingUserMetadata` and publishes the ret
 
 **File-backed migrations are process-serialized.** `DatabaseManager(path:)` uses a sibling `.migration.lock` file while running migrations and built-in seed reconciliation. This keeps parallel CLI/agent first-run processes from racing on an empty database.
 
-**SQL tracing in DEBUG.** Set the env var `SOTTO_DEBUG_SQL=1` to print every executed statement. Useful for diagnosing slow queries or accidental N+1 patterns during development; off by default and unavailable in release builds.
+**SQL tracing in DEBUG.** Set `SOTTO_DEBUG_SQL=1` to write statement diagnostics to stderr. Bound parameters stay unexpanded, and sharing statements are omitted. Tracing is off by default and unavailable in release builds.
 
 **Lifetime-stats counter row.** `DictationRepository` maintains a singleton row (`lifetime_dictation_stats`) that survives history deletion. Increments happen in the same transaction as the dictation save (issue #124). If you add a stat, add it to that row, the migration for the column, and the `resetLifetimeStats()` path.
 
