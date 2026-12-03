@@ -1415,6 +1415,40 @@ final class MeetingRecordingRecoveryServiceTests: XCTestCase {
         XCTAssertEqual(content, "# Recovered Team Sync\n\nkey decision: ship Friday\nfollow up with QA\n")
     }
 
+    func testFailedRecoveryKeepsSavedNotesCanonicalWithAnIncompleteRow() async throws {
+        for savedNotes: String? in ["Edited notes", nil, ""] {
+            let fixture = try makeRecoverableSession(lockState: .awaitingTranscription, notes: "Old lock notes")
+            let playback = fixture.folderURL.appendingPathComponent(MeetingArtifactAudioFileNames.playback)
+            let saved = Transcription(
+                fileName: fixture.lock.displayName,
+                filePath: playback.path,
+                status: .error,
+                sourceType: .meeting,
+                userNotes: savedNotes
+            )
+            try transcriptionRepo.save(saved)
+            let notesURL = MeetingNotesFile.fileURL(for: fixture.folderURL)
+            try "Old sidecar".write(to: notesURL, atomically: true, encoding: .utf8)
+            transcriptionService.errorToThrow = STTError.transcriptionFailed("Forced recovery failure")
+
+            do {
+                _ = try await recoveryService.recover(fixture.lock)
+                XCTFail("Expected the recovery transcription to fail")
+            } catch STTError.transcriptionFailed(let reason) {
+                XCTAssertEqual(reason, "Forced recovery failure")
+            }
+
+            XCTAssertEqual(try lockStore.read(folderURL: fixture.folderURL), fixture.lock)
+            XCTAssertEqual(try XCTUnwrap(transcriptionRepo.fetch(id: saved.id)).userNotes, savedNotes)
+            if let savedNotes, !savedNotes.isEmpty {
+                let contents = try String(contentsOf: notesURL, encoding: .utf8)
+                XCTAssertEqual(contents, "# \(fixture.lock.displayName)\n\n\(savedNotes)\n")
+            } else {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: notesURL.path))
+            }
+        }
+    }
+
     func testRecoverDoesNotSetUserNotesWhenLockHasNone() async throws {
         let fixture = try makeRecoverableSession(notes: nil)
 

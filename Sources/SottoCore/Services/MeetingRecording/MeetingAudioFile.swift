@@ -123,9 +123,11 @@ public enum MeetingAudioFile {
     ///    swap via `FileManager.replaceItemAt`, so a disk-full or
     ///    permissions failure halfway through leaves the prior
     ///    destination (if any) intact.
+    /// Set `replaceExisting` to false to reject a destination that appears during staging.
     public static func safeCopy(
         from source: URL,
         to destination: URL,
+        replaceExisting: Bool = true,
         fileManager: FileManager = .default
     ) throws {
         let normalizedSource = source.standardizedFileURL
@@ -141,9 +143,9 @@ public enum MeetingAudioFile {
             ".\(normalizedDestination.lastPathComponent).sotto-save-\(UUID().uuidString)"
         )
 
-        try fileManager.copyItem(at: normalizedSource, to: tempURL)
         do {
-            if fileManager.fileExists(atPath: normalizedDestination.path) {
+            try fileManager.copyItem(at: normalizedSource, to: tempURL)
+            if replaceExisting, fileManager.fileExists(atPath: normalizedDestination.path) {
                 _ = try fileManager.replaceItemAt(normalizedDestination, withItemAt: tempURL)
             } else {
                 try fileManager.moveItem(at: tempURL, to: normalizedDestination)

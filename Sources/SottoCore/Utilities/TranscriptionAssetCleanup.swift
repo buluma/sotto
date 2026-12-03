@@ -239,10 +239,13 @@ public enum TranscriptionAssetCleanup {
 
     private static func removeMeetingAudioFiles(
         _ plan: MeetingAudioRemovalPlan,
-        fileManager: FileManager
+        fileManager: FileManager,
+        didRemove: (URL) -> Void = { _ in }
     ) throws {
-        for candidate in plan.candidates where fileManager.fileExists(atPath: candidate.path) {
-            try removeItem(at: candidate, fileManager: fileManager)
+        for candidate in plan.candidates {
+            if try removeItem(at: candidate, fileManager: fileManager) {
+                didRemove(candidate)
+            }
         }
     }
 
@@ -273,7 +276,24 @@ public enum TranscriptionAssetCleanup {
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
 
-        try removeManagedMeetingAudioFilesUnlocked(under: directoryPath, fileManager: fileManager)
+        var removedPaths = Set<String>()
+        do {
+            try removeManagedMeetingAudioFilesUnlocked(under: directoryPath, fileManager: fileManager) { removed in
+                removedPaths.insert(removed.path)
+            }
+        } catch let removalError {
+            if !removedPaths.isEmpty {
+                do {
+                    try repository.clearStoredAudioPathsForMeetingTranscriptions(
+                        under: directoryPath, matching: removedPaths)
+                } catch {
+                    logger.warning(
+                        "Failed to clear audio paths after partial bulk removal: \(String(describing: error), privacy: .private)"
+                    )
+                }
+            }
+            throw removalError
+        }
         return try repository.clearStoredAudioPathsForMeetingTranscriptions(under: directoryPath)
     }
 
@@ -291,7 +311,8 @@ public enum TranscriptionAssetCleanup {
 
     private static func removeManagedMeetingAudioFilesUnlocked(
         under directoryPath: String,
-        fileManager: FileManager
+        fileManager: FileManager,
+        didRemove: (URL) -> Void = { _ in }
     ) throws {
         let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
         guard fileManager.fileExists(atPath: rootURL.path) else { return }
@@ -327,7 +348,7 @@ public enum TranscriptionAssetCleanup {
                 candidates: try managedMeetingAudioFiles(in: folderURL, fileManager: fileManager),
                 mixedAudioURL: nil
             )
-            try removeMeetingAudioFiles(plan, fileManager: fileManager)
+            try removeMeetingAudioFiles(plan, fileManager: fileManager, didRemove: didRemove)
         }
     }
 
@@ -417,10 +438,12 @@ public enum TranscriptionAssetCleanup {
         return ((try? JSONDecoder().decode(MeetingArtifactManifestProbe.self, from: data))?.schema) == MeetingArtifactStore.schema
     }
 
-    private static func removeItem(at url: URL, fileManager: FileManager) throws {
-        guard fileManager.fileExists(atPath: url.path) else { return }
+    @discardableResult
+    private static func removeItem(at url: URL, fileManager: FileManager) throws -> Bool {
+        guard fileManager.fileExists(atPath: url.path) else { return false }
         do {
             try fileManager.removeItem(at: url)
+            return true
         } catch {
             logger.warning(
                 "Failed to remove transcription asset at \(url.path, privacy: .private): \(String(describing: error), privacy: .private)"

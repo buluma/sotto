@@ -8,7 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 
 ## Unreleased
 
+- Breaking: `history clear-meeting-audio` rejects an alternate `--database` before opening the database or clearing app recordings. Scripts that passed a non-app `--database` now fail with a validation error. Debug/test builds can pair an alternate database with an explicit `--meeting-recordings-directory` that differs from the app recording directory.
 - Calendar inspection includes direct Google Calendar events when the account is connected in Sotto. Calendar health reports availability from either Google Calendar or EventKit.
+- If `history clear-meeting-audio` fails after removing some files, it detaches the database paths for the audio already removed and still reports the failure. A successful clear also detaches paths stored through a symlinked recordings folder.
 
 ## [6.0.1] — 2026-10-06 (bundled with Sotto 0.1.8)
 
