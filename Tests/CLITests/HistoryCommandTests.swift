@@ -392,6 +392,48 @@ final class HistoryCommandTests: XCTestCase {
         XCTAssertTrue(output.contains("Deleted all stored meeting audio"))
     }
 
+    func testClearMeetingAudioCommandRejectsUnpairedAlternateDatabaseBeforeMutation() throws {
+        let state = try useTemporaryAppState()
+        defer { resetTemporaryAppState(state) }
+        let meetingRoot = URL(fileURLWithPath: AppPaths.meetingRecordingsDir, isDirectory: true)
+        guard meetingRoot.path == state.url.appendingPathComponent("meeting-recordings").path else {
+            return XCTFail("Expected the isolated recording directory")
+        }
+        let folder = meetingRoot.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audioURL = folder.appendingPathComponent("meeting-playback.m4a")
+        let audio = Data("sentinel audio".utf8)
+        try audio.write(to: audioURL)
+        let alternateDirectory = state.url.appendingPathComponent("scratch", isDirectory: true)
+        let alias = state.url.appendingPathComponent("recordings-alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: meetingRoot)
+        let databaseArguments = [
+            "--database", alternateDirectory.appendingPathComponent("sotto.db").path,
+        ]
+
+        for directoryArguments in [[], ["--meeting-recordings-directory", alias.path]] {
+            let command = try ClearMeetingAudioSubcommand.parse(databaseArguments + directoryArguments)
+            XCTAssertThrowsError(try command.run()) { error in
+                XCTAssertTrue(error is ValidationError)
+            }
+            XCTAssertEqual(try Data(contentsOf: audioURL), audio)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: alternateDirectory.path))
+        }
+    }
+
+    func testClearMeetingAudioCommandAcceptsExplicitAppDatabase() throws {
+        let state = try useTemporaryAppState()
+        defer { resetTemporaryAppState(state) }
+        guard AppPaths.meetingRecordingsDir == state.url.appendingPathComponent("meeting-recordings").path else {
+            return XCTFail("Expected the isolated recording directory")
+        }
+        let command = try ClearMeetingAudioSubcommand.parse([
+            "--database", AppPaths.databasePath,
+        ])
+
+        XCTAssertNoThrow(try captureStandardOutput { try command.run() })
+    }
+
     func testClearMeetingAudioCommandLeavesFilesAndPathsIntactWhenMutationLeaseIsBusy() throws {
         let dbURL = temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: dbURL) }
