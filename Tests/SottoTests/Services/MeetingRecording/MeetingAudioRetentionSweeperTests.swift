@@ -24,6 +24,34 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         repo = nil
     }
 
+    func testPartialRemovalRetriesAfterRestartAndRespectsLocks() throws {
+        let databasePath = rootURL.appendingPathComponent("retention.db").path
+        repo = try TranscriptionRepository(dbQueue: DatabaseManager(path: databasePath).dbQueue)
+        let meeting = try makeMeeting(ageDays: 31)
+        try repo.save(meeting.transcription)
+        try FileManager.default.removeItem(at: meeting.audioURL)
+        let raw = meeting.folderURL.appendingPathComponent("microphone-raw.m4a")
+        try Data([1]).write(to: raw)
+        let failing = MeetingAudioRetentionSweeper(repository: repo, fileManager: RetentionRemovalFailure())
+        XCTAssertEqual(try failing.sweep(retention: .deleteAfterDays(30), now: now).failedCount, 1)
+        XCTAssertNil(try XCTUnwrap(repo.fetch(id: meeting.transcription.id)).filePath)
+
+        repo = try TranscriptionRepository(dbQueue: DatabaseManager(path: databasePath).dbQueue)
+        let restarted = MeetingAudioRetentionSweeper(repository: repo)
+        let lock = MeetingRecordingLockFileStore.lockFileURL(for: meeting.folderURL)
+        try Data().write(to: lock)
+        XCTAssertEqual(try restarted.sweep(retention: .deleteAfterDays(30), now: now).skippedLockedCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: raw.path))
+        try FileManager.default.removeItem(at: lock)
+        let stillFailing = MeetingAudioRetentionSweeper(repository: repo, fileManager: RetentionRemovalFailure())
+        XCTAssertEqual(try stillFailing.sweep(retention: .deleteAfterDays(30), now: now).failedCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: raw.path))
+        XCTAssertEqual(try restarted.sweep(retention: .deleteAfterDays(30), now: now).detachedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: raw.path))
+        XCTAssertNil(try XCTUnwrap(repo.fetch(id: meeting.transcription.id)).filePath)
+        XCTAssertEqual(try restarted.sweep(retention: .deleteAfterDays(30), now: now).eligibleCount, 0)
+    }
+
     func testHistoricalImportKeepsFreshAudioAndExpiredImportUsesManagedClock() throws {
         let fresh = try makeMeeting(ageDays: 3650)
         var freshRow = fresh.transcription
@@ -198,5 +226,11 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
             folderURL,
             audioURL
         )
+    }
+}
+
+private final class RetentionRemovalFailure: FileManager, @unchecked Sendable {
+    override func removeItem(at url: URL) throws {
+        throw CocoaError(.fileWriteNoPermission)
     }
 }

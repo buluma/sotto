@@ -110,6 +110,8 @@ Inspection failure finishes the live session, releases its speech-engine lease, 
 
 Scheduled retention selects completed meetings by `COALESCE(audioRetentionStartedAt, createdAt)` and uses the same effective date for in-memory policy decisions. Split eligibility uses that clock as well. External imports retain their historical `createdAt` while a fresh `audioRetentionStartedAt` starts the owned copy's retention window. A nullable additive migration leaves legacy rows unchanged. Whole-row completion merges preserve the stored clock; retranscription and rename do not restart it. The [import contract](meeting-import-v1.md) defines source ownership and interrupted-import recovery through this existing lifecycle.
 
+If a source removal fails after playback disappears, SQLite clears playback and sets the internal audioCleanupPending flag atomically. Existing rows default to false. Age-based retention retries standard source files in the retained session folder under the media lease and lock checks. The pending flag clears only after successful cleanup. Ordinary detached rows remain excluded.
+
 Only the current, uncancelled scheduled sweep may update the last-success timestamp. A failed sweep leaves cleanup due for the next existing trigger. Replacing a sweep or disabling automatic retention invalidates its completion; synchronous cleanup that finishes later must not overwrite newer retry state. Its cleanup result is still logged for auditability.
 
 Automatic retention-like deletion must skip a meeting folder whenever `recording.lock` exists. That includes:

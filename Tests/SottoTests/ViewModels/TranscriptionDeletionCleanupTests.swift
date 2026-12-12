@@ -393,9 +393,9 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         // `filePath` points at) is already gone -- e.g. removed by an earlier
         // partial detach -- while a sibling (microphone-raw.m4a) remains and fails to
         // delete. The detach must still heal the DB pointer: clear `filePath` so a
-        // row never advertises playable audio that no longer exists (and the
-        // retention sweeper stops re-selecting and re-failing it every sweep), yet
-        // still surface the partial-failure error to the caller.
+        // row never advertises playable audio that no longer exists. The
+        // durable repository tracks source retries independently of playback.
+        // Still surface the partial-failure error to the caller.
         let folderURL = try makeTemporaryManagedMeetingFolder()
         defer { try? FileManager.default.removeItem(at: folderURL) }
 
