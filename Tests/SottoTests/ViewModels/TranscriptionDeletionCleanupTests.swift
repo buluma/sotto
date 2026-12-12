@@ -213,6 +213,32 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.path))
     }
 
+    func testBulkCleanupRequiresSessionAndFileOwnership() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let album = root.appendingPathComponent("album", isDirectory: true)
+        let session = root.appendingPathComponent("legacy", isDirectory: true)
+        for folder in [album, session] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let unrelated = [album.appendingPathComponent("song.wav"), album.appendingPathComponent("meeting.m4a"),
+                         session.appendingPathComponent("personal.wav")]
+        let playback = session.appendingPathComponent("meeting.m4a")
+        let mic = session.appendingPathComponent("microphone.m4a")
+        for url in unrelated + [playback, mic] { try Data([1]).write(to: url) }
+        let repo = MockTranscriptionRepository()
+        let meeting = Transcription(fileName: "Legacy", filePath: playback.path, status: .completed, sourceType: .meeting)
+        repo.transcriptions = [meeting]
+        let lock = MeetingRecordingLockFileStore.lockFileURL(for: session)
+        try Data().write(to: lock)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: playback.path))
+        try FileManager.default.removeItem(at: lock)
+        XCTAssertEqual(try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo), [meeting.id])
+        for url in unrelated { XCTAssertEqual(try Data(contentsOf: url), Data([1])) }
+        for url in [playback, mic] { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+    }
+
     func testBulkMeetingAudioCleanupRefusesLockedFolderBeforeRemovingAudio() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

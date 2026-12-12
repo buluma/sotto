@@ -276,9 +276,12 @@ public enum TranscriptionAssetCleanup {
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
 
+        let storedPaths = try repository.storedMeetingAudioPaths()
         var removedPaths = Set<String>()
         do {
-            try removeManagedMeetingAudioFilesUnlocked(under: directoryPath, fileManager: fileManager) { removed in
+            try removeManagedMeetingAudioFilesUnlocked(
+                under: directoryPath, fileManager: fileManager, storedPaths: storedPaths
+            ) { removed in
                 removedPaths.insert(removed.path)
             }
         } catch let removalError {
@@ -312,6 +315,7 @@ public enum TranscriptionAssetCleanup {
     private static func removeManagedMeetingAudioFilesUnlocked(
         under directoryPath: String,
         fileManager: FileManager,
+        storedPaths: [String]? = nil,
         didRemove: (URL) -> Void = { _ in }
     ) throws {
         let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
@@ -337,7 +341,19 @@ public enum TranscriptionAssetCleanup {
             )
         }
 
+        let filesByFolder = Dictionary(grouping: (storedPaths ?? []).filter { !$0.isEmpty }.map {
+            URL(fileURLWithPath: $0).standardizedFileURL
+        }) { $0.deletingLastPathComponent().resolvingSymlinksInPath().path }
         for folderURL in sessionFolders {
+            let folder = folderURL.resolvingSymlinksInPath()
+            guard folder.deletingLastPathComponent().path == rootURL.resolvingSymlinksInPath().path else { continue }
+            let storedNames = Set((filesByFolder[folder.path] ?? []).map(\.lastPathComponent))
+            // Settings and CLI supply Library paths. The file-only helper also
+            // supports legacy sessions identified by their canonical playback.
+            guard !storedNames.isEmpty || hasMeetingArtifactManifest(in: folderURL)
+                || (storedPaths == nil && MeetingArtifactAudioFileNames.resolvePlaybackURL(
+                    in: folderURL, fileManager: fileManager).exists)
+            else { continue }
             try assertMeetingFolderUnlocked(
                 folderURL,
                 fileManager: fileManager,
@@ -345,7 +361,10 @@ public enum TranscriptionAssetCleanup {
             )
             let plan = MeetingAudioRemovalPlan(
                 folderURL: folderURL,
-                candidates: try managedMeetingAudioFiles(in: folderURL, fileManager: fileManager),
+                candidates: try managedMeetingAudioFiles(in: folderURL, fileManager: fileManager).filter {
+                    let name = $0.lastPathComponent
+                    return storedNames.contains(name) || isStandardMeetingAudioFileName(name) || name == "source-capture.wav"
+                },
                 mixedAudioURL: nil
             )
             try removeMeetingAudioFiles(plan, fileManager: fileManager, didRemove: didRemove)
