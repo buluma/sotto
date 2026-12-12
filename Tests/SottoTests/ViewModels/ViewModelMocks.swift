@@ -146,6 +146,7 @@ final class MockTranscriptionRepository: TranscriptionRepositoryProtocol, @unche
     var updateChatMessagesCalls: [(id: UUID, chatMessages: [ChatMessage]?)] = []
     var updateSpeakersCalls: [(id: UUID, speakers: [SpeakerInfo]?)] = []
     var updateFilePathCalls: [(id: UUID, filePath: String?)] = []
+    var beforeClearMeetingAudioPaths: (@Sendable () throws -> Void)?
     var updateMeetingArtifactFolderPathCalls: [(id: UUID, folderPath: String?)] = []
     var fetchMeetingsWithStatusCalls: [Transcription.TranscriptionStatus] = []
     var fetchAllCalls: [Int?] = []
@@ -368,6 +369,7 @@ final class MockTranscriptionRepository: TranscriptionRepositoryProtocol, @unche
     func clearStoredAudioPathsForMeetingTranscriptions(
         under directoryPath: String, matching paths: Set<String>?
     ) throws -> [UUID] {
+        try beforeClearMeetingAudioPaths?()
         let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL.path
         var clearedIDs: [UUID] = []
         for i in transcriptions.indices {

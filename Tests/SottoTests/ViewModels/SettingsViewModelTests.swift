@@ -2319,7 +2319,7 @@ final class SettingsViewModelTests: XCTestCase {
         )
         try await waitUntil { viewModel.meetingAudioRecordingCount == 1 }
 
-        viewModel.clearMeetingAudio()
+        await viewModel.clearMeetingAudio()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sourceFile.path))
@@ -2339,7 +2339,72 @@ final class SettingsViewModelTests: XCTestCase {
         )
     }
 
-    func testClearMeetingAudioLeavesStoredPathsWhenDirectoryCannotBePrepared() throws {
+    func testClearMeetingAudioKeepsSettingsResponsiveAndRejectsDuplicateRequests() async throws {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let release = DispatchSemaphore(value: 0)
+        mockTranscriptionRepo.beforeClearMeetingAudioPaths = {
+            calls.withLock { $0 += 1 }
+            XCTAssertEqual(release.wait(timeout: .now() + 5), .success, "Settings could not release slow storage")
+        }
+        viewModel.configure(
+            permissionService: mockPermissions, dictationRepo: mockRepo, transcriptionRepo: mockTranscriptionRepo,
+            entitlementsService: entitlements, checkoutURL: nil)
+
+        let cleanup = Task { await self.viewModel.clearMeetingAudio() }
+        defer { release.signal() }
+        try await waitUntil { calls.withLock { $0 } == 1 }
+        XCTAssertTrue(viewModel.isClearingMeetingAudio)
+        await viewModel.clearMeetingAudio()
+        XCTAssertTrue(viewModel.isClearingMeetingAudio)
+        XCTAssertNil(viewModel.storageCleanupError)
+        release.signal()
+        await cleanup.value
+
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+        XCTAssertFalse(viewModel.isClearingMeetingAudio)
+        XCTAssertNil(viewModel.storageCleanupError)
+    }
+
+    func testClearMeetingAudioRechecksRecordingAfterLockScan() async throws {
+        var checks = 0
+        viewModel.meetingRecordingActiveProvider = {
+            checks += 1
+            return checks > 1
+        }
+
+        await viewModel.clearMeetingAudio()
+
+        XCTAssertEqual(viewModel.storageCleanupError, "Stop the active meeting recording before clearing meeting audio.")
+        XCTAssertFalse(viewModel.isClearingMeetingAudio)
+    }
+
+    func testClearMeetingAudioReportsRepositoryFailureAfterFileRemoval() async throws {
+        let folder = meetingRecordingsTestDir.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data([1]).write(to: audio)
+        mockTranscriptionRepo.transcriptions = [
+            Transcription(fileName: "Meeting", filePath: audio.path, status: .completed, sourceType: .meeting)
+        ]
+        mockTranscriptionRepo.beforeClearMeetingAudioPaths = {
+            XCTAssertFalse(Thread.isMainThread, "Repository cleanup must not block Settings")
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        viewModel.configure(
+            permissionService: mockPermissions, dictationRepo: mockRepo, transcriptionRepo: mockTranscriptionRepo,
+            entitlementsService: entitlements, checkoutURL: nil)
+        try await waitUntil { viewModel.meetingAudioRecordingCount == 1 }
+
+        await viewModel.clearMeetingAudio()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertEqual(mockTranscriptionRepo.transcriptions.first?.filePath, audio.path)
+        XCTAssertFalse(viewModel.isClearingMeetingAudio)
+        XCTAssertTrue(try XCTUnwrap(viewModel.storageCleanupError).contains("Could not clear meeting audio"))
+        try await waitUntil { viewModel.meetingAudioRecordingCount == 0 }
+    }
+
+    func testClearMeetingAudioLeavesStoredPathsWhenDirectoryCannotBePrepared() async throws {
         let blockedPath = "/dev/null/sotto-meetings-\(UUID().uuidString)"
         let youtubeDirPath = youtubeDownloadsTestDir.path
         let meeting = Transcription(
@@ -2362,14 +2427,14 @@ final class SettingsViewModelTests: XCTestCase {
             checkoutURL: nil
         )
 
-        vm.clearMeetingAudio()
+        await vm.clearMeetingAudio()
 
         XCTAssertNotNil(vm.storageCleanupError)
         XCTAssertEqual(mockTranscriptionRepo.transcriptions.first?.filePath, meeting.filePath)
     }
 
-    func testClearMeetingAudioReportsUnavailableTranscriptionStorage() {
-        viewModel.clearMeetingAudio()
+    func testClearMeetingAudioReportsUnavailableTranscriptionStorage() async {
+        await viewModel.clearMeetingAudio()
 
         XCTAssertEqual(
             viewModel.storageCleanupError,
@@ -2377,7 +2442,7 @@ final class SettingsViewModelTests: XCTestCase {
         )
     }
 
-    func testClearMeetingAudioRefusesWhileMeetingRecordingActive() throws {
+    func testClearMeetingAudioRefusesWhileMeetingRecordingActive() async throws {
         let folder = meetingRecordingsTestDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("meeting-playback.m4a")
@@ -2402,14 +2467,14 @@ final class SettingsViewModelTests: XCTestCase {
         // delete the active writer's folder out from under it.
         viewModel.meetingRecordingActiveProvider = { true }
 
-        viewModel.clearMeetingAudio()
+        await viewModel.clearMeetingAudio()
 
         XCTAssertNotNil(viewModel.storageCleanupError)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertEqual(mockTranscriptionRepo.transcriptions.first?.filePath, file.path)
     }
 
-    func testClearMeetingAudioRefusesAwaitingTranscriptionLockEvenWhenOwnerIsDead() throws {
+    func testClearMeetingAudioRefusesAwaitingTranscriptionLockEvenWhenOwnerIsDead() async throws {
         let folder = meetingRecordingsTestDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("meeting-playback.m4a")
@@ -2441,7 +2506,7 @@ final class SettingsViewModelTests: XCTestCase {
             checkoutURL: nil
         )
 
-        viewModel.clearMeetingAudio()
+        await viewModel.clearMeetingAudio()
 
         XCTAssertNotNil(viewModel.storageCleanupError)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))

@@ -2264,15 +2264,15 @@ struct SettingsView: View {
                             ? "Stop the active meeting recording before clearing audio."
                             : "Saved meeting audio only. Transcripts stay; audio detaches.",
                         action: ResetDestructiveAction(
-                            buttonTitle: "Clear…",
-                            accessibilityLabel: "Clear meeting audio",
+                            buttonTitle: viewModel.isClearingMeetingAudio ? "Clearing…" : "Clear…",
+                            accessibilityLabel: viewModel.isClearingMeetingAudio ? "Clearing meeting audio" : "Clear meeting audio",
                             confirmationTitle: "Clear Meeting Audio?",
                             confirmationMessage: "This will delete all saved meeting audio, including interrupted recovery recordings, and detach audio from existing meeting transcripts. Meeting transcripts stay. Any meeting that hasn't been transcribed yet will lose its retry source permanently. This cannot be undone.",
                             confirmButtonLabel: "Clear Audio",
-                            perform: viewModel.clearMeetingAudio
+                            perform: { Task { await viewModel.clearMeetingAudio() } }
                         )
                     )
-                    .disabled(viewModel.isMeetingRecordingActive)
+                    .disabled(viewModel.isMeetingRecordingActive || viewModel.isClearingMeetingAudio)
                 }
 
                 resetSection(

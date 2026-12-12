@@ -943,6 +943,7 @@ public final class SettingsViewModel {
     public var youtubeDownloadStorageMB: Double = 0
     public var meetingAudioRecordingCount = 0
     public var meetingAudioStorageMB: Double = 0
+    public private(set) var isClearingMeetingAudio = false
     public var storageCleanupError: String?
     public var formattedYouTubeStorage: String {
         Self.formatStorageMB(youtubeDownloadStorageMB)
@@ -2122,7 +2123,8 @@ public final class SettingsViewModel {
         refreshStats()
     }
 
-    public func clearMeetingAudio() {
+    public func clearMeetingAudio() async {
+        guard !isClearingMeetingAudio else { return }
         storageCleanupError = nil
 
         // A live meeting session writes into this same directory
@@ -2134,45 +2136,50 @@ public final class SettingsViewModel {
             return
         }
 
+        isClearingMeetingAudio = true
+        defer {
+            isClearingMeetingAudio = false
+            refreshStorageStats()
+            refreshPendingMeetingRecoveries()
+        }
+
         let dir = meetingRecordingsDirPath()
-        let fm = FileManager.default
         do {
-            let protectedSessions = try MeetingRecordingLockFileStore().discoverAnySessions(
-                meetingsRoot: URL(fileURLWithPath: dir, isDirectory: true)
-            )
-            guard protectedSessions.isEmpty else {
+            let hasProtectedSessions = try await Task.detached(priority: .userInitiated) {
+                try !MeetingRecordingLockFileStore().discoverAnySessions(
+                    meetingsRoot: URL(fileURLWithPath: dir, isDirectory: true)
+                ).isEmpty
+            }.value
+            guard !hasProtectedSessions else {
                 storageCleanupError = "Finish or discard pending meeting recording recovery before clearing meeting audio."
-                refreshStats()
-                refreshPendingMeetingRecoveries()
                 return
             }
         } catch {
-            logger.error("Failed to inspect meeting recording locks error=\(error.localizedDescription, privacy: .public)")
+            logger.error("Failed to inspect meeting recording locks error=\(error.localizedDescription, privacy: .private)")
             storageCleanupError = "Could not verify pending meeting recordings: \(error.localizedDescription)"
-            refreshStats()
-            refreshPendingMeetingRecoveries()
             return
         }
 
+        // A recording can start while the lock scan is running. Core also
+        // rechecks each folder's lock under the media mutation lease.
+        guard !isMeetingRecordingActive else {
+            storageCleanupError = "Stop the active meeting recording before clearing meeting audio."
+            return
+        }
         guard let repo = transcriptionRepo else {
             storageCleanupError = "Could not clear meeting audio: transcription storage is unavailable."
-            refreshStats()
-            refreshPendingMeetingRecoveries()
             return
         }
 
         do {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: dir, repository: repo, fileManager: fm)
+            try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                _ = try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: dir, repository: repo)
+            }.value
         } catch {
-            logger.error("Failed to clear meeting audio error=\(error.localizedDescription, privacy: .public)")
+            logger.error("Failed to clear meeting audio error=\(error.localizedDescription, privacy: .private)")
             storageCleanupError = "Could not clear meeting audio: \(error.localizedDescription)"
-            refreshStats()
-            refreshPendingMeetingRecoveries()
-            return
         }
-        refreshStats()
-        refreshPendingMeetingRecoveries()
     }
 
     private func refreshStorageStats() {
