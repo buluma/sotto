@@ -628,6 +628,22 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
+    /// DatabaseQueue uses one connection. total_changes() tracks writes on
+    /// it, while data_version changes for commits from other connections.
+    struct BackupChangeToken: Equatable {
+        let queue: ObjectIdentifier
+        let localChanges: Int
+        let externalVersion: Int
+    }
+
+    func backupChangeToken() throws -> BackupChangeToken {
+        try dbQueue.read { db in
+            let local = try Int.fetchOne(db, sql: "SELECT total_changes()") ?? 0
+            let external = try Int.fetchOne(db, sql: "PRAGMA data_version") ?? 0
+            return BackupChangeToken(queue: ObjectIdentifier(dbQueue), localChanges: local, externalVersion: external)
+        }
+    }
+
     /// Read only backup discovery metadata. Full transcript payloads are
     /// loaded through the same projection used by the manual backup sheet.
     public func fetchAutomaticDriveBackupCandidates() throws -> [GoogleDriveAutomaticBackup.Candidate] {
