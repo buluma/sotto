@@ -132,7 +132,11 @@ public actor GoogleDriveAutomaticBackup {
         let scan = lastScan?.generation != config.generation || lastScan?.token != token
             || elapsed < 0 || elapsed >= 60
         if scan {
-            state = try reconcile(repository.fetchAutomaticDriveBackupCandidates(), expected: config)
+            let candidates = try repository.fetchAutomaticDriveBackupCandidates()
+            let unmatched = Set(state.records.keys).subtracting(candidates.map(\.id))
+            let missing = try repository.missingTranscriptionIDs(unmatched)
+            let removed = missing.compactMap { state.records[$0] }
+            state = try reconcile(candidates, expected: config, removed: removed)
             guard state.configuration == config else {
                 lastScan = nil
                 return (true, false)
@@ -145,17 +149,21 @@ public actor GoogleDriveAutomaticBackup {
         return (scan, hasWork)
     }
 
+    /// Candidates alone cannot prove deletion. Only a Library poll can prune entries.
     public func discover(_ candidates: [Candidate]) throws {
         _ = try reconcile(candidates, expected: nil)
     }
 
-    private func reconcile(_ candidates: [Candidate], expected: Configuration?) throws -> Status {
+    private func reconcile(
+        _ candidates: [Candidate], expected: Configuration?, removed: [Entry] = []
+    ) throws -> Status {
         try update { state in
             guard let config = state.configuration, expected == nil || expected == config else { return }
-            // Receipts for meetings that no longer exist locally would otherwise
-            // accumulate forever. Unfinished work is removed by the worker.
-            let current = Set(candidates.map(\.id))
-            state.records = state.records.filter { $0.value.phase != .uploaded || current.contains($0.key) }
+            // Another process can update the queue during discovery. Remove only
+            // the exact entries whose absence was checked against the Library.
+            for entry in removed where state.records[entry.id] == entry {
+                state.records.removeValue(forKey: entry.id)
+            }
             for candidate in candidates {
                 let prior = state.records[candidate.id]
                 guard (prior != nil || candidate.changedAt >= config.enabledAt),
