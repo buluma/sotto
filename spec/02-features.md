@@ -748,6 +748,7 @@ Audio path is computed from ID by default. Files stored as WAV (16kHz mono). Use
 - [x] Stop mode switch works correctly for both modes
 - [x] Storage controls whether dictation audio is saved
 - [x] Meeting audio retention keeps transcripts while allowing audio to be kept forever, deleted after N days, or deleted after transcription
+- [x] View retention history in Settings shows recent local cleanup decisions and retry outcomes without transcript content.
 - [x] YouTube storage toggle controls whether downloaded URL audio is kept after transcription
 - [x] "Clear All" requires confirmation, deletes audio files and database entries
 - [x] Permission status shown with current grant state

@@ -295,6 +295,9 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
                 return XCTFail("Expected the removal error, got \(error)")
             }
         }
+        let audit = try XCTUnwrap(repository.fetchRetentionAudit().first)
+        XCTAssertEqual(audit.outcome, .manualPartial)
+        XCTAssertEqual(audit.count, 1)
         let removedURL = try XCTUnwrap(fileManager.removedURLs.first)
         XCTAssertEqual(fileManager.removedURLs.count, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: removedURL.path))

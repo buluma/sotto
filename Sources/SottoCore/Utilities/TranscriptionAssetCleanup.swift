@@ -94,8 +94,18 @@ public enum TranscriptionAssetCleanup {
         repository: TranscriptionRepositoryProtocol,
         fileManager: FileManager = .default
     ) throws -> MeetingAudioDetachResult {
+        try detachOwnedMeetingAudio(for: transcription, repository: repository, fileManager: fileManager) { _ in }
+    }
+
+    static func detachOwnedMeetingAudio(
+        for transcription: Transcription,
+        repository: TranscriptionRepositoryProtocol,
+        fileManager: FileManager,
+        didRemove: (URL) -> Void
+    ) throws -> MeetingAudioDetachResult {
         try withMeetingMediaMutationLease(for: transcription) {
-            try detachOwnedMeetingAudioUnlocked(for: transcription, repository: repository, fileManager: fileManager)
+            try detachOwnedMeetingAudioUnlocked(
+                for: transcription, repository: repository, fileManager: fileManager, didRemove: didRemove)
         }
     }
 
@@ -158,7 +168,8 @@ public enum TranscriptionAssetCleanup {
     private static func detachOwnedMeetingAudioUnlocked(
         for transcription: Transcription,
         repository: TranscriptionRepositoryProtocol,
-        fileManager: FileManager
+        fileManager: FileManager,
+        didRemove: (URL) -> Void
     ) throws -> MeetingAudioDetachResult {
         let hasAudioPath = !(transcription.filePath?.isEmpty ?? true)
         guard hasAudioPath else {
@@ -178,7 +189,7 @@ public enum TranscriptionAssetCleanup {
             folderPath: removalPlan.folderURL.path
         )
         do {
-            try removeMeetingAudioFiles(removalPlan, fileManager: fileManager)
+            try removeMeetingAudioFiles(removalPlan, fileManager: fileManager, didRemove: didRemove)
         } catch let removalError {
             // The candidate set is unordered, so a mid-loop failure can leave the
             // playback file (the one `filePath` points at) already deleted
@@ -305,11 +316,18 @@ public enum TranscriptionAssetCleanup {
         repository: TranscriptionRepositoryProtocol,
         fileManager: FileManager = .default
     ) throws -> [UUID] {
+        var removedPaths = Set<String>()
+        var completed = false
+        defer {
+            let outcome: MeetingRetentionEvent.Outcome = completed ? .manualRemoved :
+                (removedPaths.isEmpty ? .manualFailed : .manualPartial)
+            MeetingRetentionEvent.record([MeetingRetentionEvent(
+                date: Date(), outcome: outcome, count: removedPaths.count)], in: repository)
+        }
         let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true)
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
 
-        var removedPaths = Set<String>()
         do {
             try removeManagedMeetingAudioFilesUnlocked(under: directoryPath, fileManager: fileManager) { removed in
                 removedPaths.insert(removed.path)
@@ -327,7 +345,9 @@ public enum TranscriptionAssetCleanup {
             }
             throw removalError
         }
-        return try repository.clearStoredAudioPathsForMeetingTranscriptions(under: directoryPath)
+        let ids = try repository.clearStoredAudioPathsForMeetingTranscriptions(under: directoryPath)
+        completed = true
+        return ids
     }
 
     public static func removeManagedMeetingAudioFiles(

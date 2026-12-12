@@ -112,6 +112,8 @@ The original lock file embedded `schemaVersion: 1`; schema v2 distinguishes an i
 
 The current lock-file, recovery-discovery, active-session refusal, and retention-sweep safety contract is maintained in [`spec/contracts/meeting-recovery-retention.md`](../contracts/meeting-recovery-retention.md). In particular, automatic destructive sweeps treat any file named `recording.lock` as protective, even when the file is corrupt, zero-byte, or a future schema.
 
+Retention history records lock skips and pending-source cleanup outcomes locally. Only the recovery and cleanup rules determine eligibility, independently of the bounded audit.
+
 When manual bulk audio cleanup stops on a removal error, it reconciles the stored playback paths for files already removed under the same media mutation lease. The caller still receives the removal error.
 
 ### 4. Phased rollout

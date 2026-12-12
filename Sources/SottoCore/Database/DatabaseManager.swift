@@ -2452,6 +2452,17 @@ public final class DatabaseManager: Sendable {
             }
         }
 
+        migrator.registerMigration("v0.51-meeting-retention-events") { db in
+            try db.create(table: "meeting_retention_events") { t in
+                t.column("id", .blob).primaryKey()
+                t.column("date", .datetime).notNull()
+                t.column("days", .integer)
+                t.column("meetingID", .blob)
+                t.column("outcome", .text).notNull()
+                t.column("count", .integer).notNull()
+            }
+        }
+
         return migrator
     }
 

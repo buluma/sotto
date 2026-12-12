@@ -2122,7 +2122,20 @@ public final class SettingsViewModel {
         refreshStats()
     }
 
+    public func meetingRetentionHistory() async throws -> [MeetingRetentionEvent] {
+        guard let repo = transcriptionRepo else { throw CocoaError(.fileReadUnknown) }
+        return try await Task.detached(priority: .utility) {
+            try repo.fetchRetentionAudit()
+        }.value
+    }
+
     public func clearMeetingAudio() {
+        func recordSkip(_ outcome: MeetingRetentionEvent.Outcome) {
+            if let repo = transcriptionRepo {
+                MeetingRetentionEvent.record([MeetingRetentionEvent(date: Date(), outcome: outcome)], in: repo)
+            }
+        }
+
         storageCleanupError = nil
 
         // A live meeting session writes into this same directory
@@ -2130,6 +2143,7 @@ public final class SettingsViewModel {
         // delete the active writer's folder and lose the in-progress meeting,
         // so refuse while a recording is active rather than clobber it.
         guard !isMeetingRecordingActive else {
+            recordSkip(.manualActive)
             storageCleanupError = "Stop the active meeting recording before clearing meeting audio."
             return
         }
@@ -2141,12 +2155,14 @@ public final class SettingsViewModel {
                 meetingsRoot: URL(fileURLWithPath: dir, isDirectory: true)
             )
             guard protectedSessions.isEmpty else {
+                recordSkip(.manualLocked)
                 storageCleanupError = "Finish or discard pending meeting recording recovery before clearing meeting audio."
                 refreshStats()
                 refreshPendingMeetingRecoveries()
                 return
             }
         } catch {
+            recordSkip(.manualFailed)
             logger.error("Failed to inspect meeting recording locks error=\(error.localizedDescription, privacy: .public)")
             storageCleanupError = "Could not verify pending meeting recordings: \(error.localizedDescription)"
             refreshStats()
