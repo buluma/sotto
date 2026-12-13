@@ -46,6 +46,7 @@ public struct TranscriptEditSnapshot: Sendable {
 }
 
 public protocol TranscriptionRepositoryProtocol: Sendable {
+    func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws
     func save(_ transcription: Transcription) throws
     func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot
     func updateTranscriptText(_ text: String?, expected: TranscriptEditSnapshot) throws -> Transcription
@@ -94,6 +95,10 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
 }
 
 extension TranscriptionRepositoryProtocol {
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        throw GoogleDriveError.message("This Library does not support meeting restore.")
+    }
+
     // Adapters must implement atomic edit semantics explicitly; never emulate
     // them with a fetch followed by an upsert.
     public func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot {
@@ -317,6 +322,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
             try KnowledgeLayerMutationService.replaceSegmentsAndInvalidateCard(
                 segments, transcriptionId: current.id, in: db)
             return current
+        }
+    }
+
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        try dbQueue.write { db in
+            // An import racing another writer must never upsert either meeting or prompt results.
+            try meeting.insert(db)
+            for result in results { try result.insert(db) }
         }
     }
 
