@@ -251,11 +251,16 @@ public enum TranscriptionAssetCleanup {
     }
 
     /// Only retention candidates explicitly marked pending may enter this path.
+    /// Returns false when the row changed or its folder cannot currently be
+    /// proven to be a meeting folder (moved, deleted or on an unmounted
+    /// volume). The pending flag stays set so a later sweep can retry, but
+    /// the sweep reports a skip instead of a failure that would rerun it on
+    /// every activation.
     static func retryMeetingAudioCleanup(
         for transcription: Transcription,
         repository: TranscriptionRepositoryProtocol,
         fileManager: FileManager
-    ) throws {
+    ) throws -> Bool {
         try withMeetingMediaMutationLease(for: transcription) {
             guard let current = try repository.fetch(id: transcription.id),
                 current.status == .completed, current.filePath == nil,
@@ -263,8 +268,7 @@ public enum TranscriptionAssetCleanup {
                 folder == MeetingArtifactStore.sessionFolderURL(for: transcription)?.standardizedFileURL,
                 isKnownMeetingFolder(folder, fileManager: fileManager)
             else {
-                throw TranscriptionAssetCleanupError.removalFailed(
-                    path: transcription.meetingArtifactFolderPath ?? "", reason: "Meeting folder changed before cleanup.")
+                return false
             }
             try assertMeetingFolderUnlocked(folder, fileManager: fileManager, message: "Refusing locked cleanup retry")
             for name in standardMeetingAudioFileNames {
@@ -280,6 +284,7 @@ public enum TranscriptionAssetCleanup {
                 }
             }
             try repository.detachMeetingPlayback(id: current.id, cleanupPending: false)
+            return true
         }
     }
 

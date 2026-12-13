@@ -52,6 +52,31 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertEqual(try restarted.sweep(retention: .deleteAfterDays(30), now: now).eligibleCount, 0)
     }
 
+    func testPendingRetrySkipsUnreachableFolderWithoutFailingAndResumesLater() throws {
+        let meeting = try makeMeeting(ageDays: 31)
+        try repo.save(meeting.transcription)
+        try FileManager.default.removeItem(at: meeting.audioURL)
+        let raw = meeting.folderURL.appendingPathComponent("microphone-raw.m4a")
+        try Data([1]).write(to: raw)
+        let failing = MeetingAudioRetentionSweeper(repository: repo, fileManager: RetentionRemovalFailure())
+        XCTAssertEqual(try failing.sweep(retention: .deleteAfterDays(30), now: now).failedCount, 1)
+
+        // An unmounted or moved folder cannot be proven to be a meeting folder.
+        // The retry must skip it instead of failing every sweep.
+        let parked = rootURL.appendingPathComponent("parked", isDirectory: true)
+        try FileManager.default.moveItem(at: meeting.folderURL, to: parked)
+        let sweeper = MeetingAudioRetentionSweeper(repository: repo)
+        let unreachable = try sweeper.sweep(retention: .deleteAfterDays(30), now: now)
+        XCTAssertEqual(unreachable.failedCount, 0)
+        XCTAssertEqual(unreachable.skippedUnmanagedCount, 1)
+        XCTAssertEqual(unreachable.detachedCount, 0)
+
+        try FileManager.default.moveItem(at: parked, to: meeting.folderURL)
+        XCTAssertEqual(try sweeper.sweep(retention: .deleteAfterDays(30), now: now).detachedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: raw.path))
+        XCTAssertEqual(try sweeper.sweep(retention: .deleteAfterDays(30), now: now).eligibleCount, 0)
+    }
+
     func testHistoricalImportKeepsFreshAudioAndExpiredImportUsesManagedClock() throws {
         let fresh = try makeMeeting(ageDays: 3650)
         var freshRow = fresh.transcription

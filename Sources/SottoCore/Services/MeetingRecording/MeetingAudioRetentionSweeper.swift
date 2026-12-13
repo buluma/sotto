@@ -73,9 +73,12 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
         for transcription in transcriptions where eligibleIDs.contains(transcription.id) {
             do {
                 if transcription.filePath == nil {
-                    try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
-                        for: transcription, repository: repository, fileManager: fileManager)
-                    detachedCount += 1
+                    if try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
+                        for: transcription, repository: repository, fileManager: fileManager) {
+                        detachedCount += 1
+                    } else {
+                        skippedUnmanagedCount += 1
+                    }
                     continue
                 }
                 let result = try TranscriptionAssetCleanup.detachOwnedMeetingAudio(
