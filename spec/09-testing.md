@@ -8,6 +8,8 @@
 
 Tests exist to catch regressions and validate behavior at service boundaries. We don't chase coverage numbers. Every test must be deterministic, fast, and produce clear error messages.
 
+For repeatable Library load, search, manifest and idle backup measurements, see the [opt-in large Library benchmark](../docs/library-backup-benchmark.md).
+
 ## Test Categories
 
 ### Unit Tests
