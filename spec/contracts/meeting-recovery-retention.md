@@ -15,6 +15,8 @@ Meeting recording folders contain user data while capture, mixing, transcription
 - `MeetingAudioRetentionSweeper`: detaches completed meeting audio after the configured retention window.
 - `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present. Clearing the app recording directory, including through a path alias, requires the app database. Debug/test callers using an alternate database must explicitly pass a separate `--meeting-recordings-directory`. The command validates the pairing before opening the database or creating directories.
 
+Settings and CLI bulk cleanup require a Library meeting audio path, a Sotto artifact manifest or Sotto recording metadata in each session folder. Only registered playback filenames, current and legacy meeting tracks, and the compatible source-capture.wav file are eligible. Other audio in a shared root stays untouched. Lock checks still precede removal.
+
 ## Consumers
 
 - Launch/settings recovery UI.

@@ -28,7 +28,7 @@ public actor GoogleDriveAutomaticBackup {
         public fileprivate(set) var paused: Bool
     }
 
-    public struct Entry: Codable, Identifiable, Sendable {
+    public struct Entry: Codable, Identifiable, Equatable, Sendable {
         public enum Phase: String, Codable, Sendable {
             case pending, uploaded, signInRequired, failed
         }
@@ -41,7 +41,7 @@ public actor GoogleDriveAutomaticBackup {
         var retryAt: Date?
     }
 
-    public struct Status: Codable, Sendable {
+    public struct Status: Codable, Equatable, Sendable {
         public fileprivate(set) var configuration: Configuration?
         var records: [UUID: Entry] = [:]
         public var entries: [Entry] {
@@ -59,6 +59,7 @@ public actor GoogleDriveAutomaticBackup {
     private let uploader: any GoogleDriveBackingUp
     private let preparer: MeetingDriveBackupPreparer
     private var active = false
+    private var lastScan: (generation: UUID, token: TranscriptionRepository.BackupChangeToken, date: Date)?
 
     public init(
         queueURL: URL? = nil, account: GoogleDriveAccount = .shared,
@@ -98,6 +99,7 @@ public actor GoogleDriveAutomaticBackup {
 
     public func setPaused(_ paused: Bool) throws {
         try update { $0.configuration?.paused = paused }
+        lastScan = nil
     }
 
     public func disable() throws {
@@ -113,9 +115,43 @@ public actor GoogleDriveAutomaticBackup {
         }
     }
 
+    /// Keep retry eligibility on the worker's short cadence. Even without
+    /// database writes, a regenerated artifact manifest can change a revision.
+    public func poll(
+        repository: TranscriptionRepository, now: Date = Date()
+    ) throws -> (scanned: Bool, hasWork: Bool) {
+        var state = try status()
+        guard let config = state.configuration, !config.paused else {
+            lastScan = nil
+            return (false, false)
+        }
+
+        // Sample before fetching so a concurrent write forces another scan.
+        let token = try repository.backupChangeToken()
+        let elapsed = lastScan.map { now.timeIntervalSince($0.date) } ?? 0
+        let scan = lastScan?.generation != config.generation || lastScan?.token != token
+            || elapsed < 0 || elapsed >= 60
+        if scan {
+            state = try reconcile(repository.fetchAutomaticDriveBackupCandidates(), expected: config)
+            guard state.configuration == config else {
+                lastScan = nil
+                return (true, false)
+            }
+            lastScan = (config.generation, token, now)
+        }
+        let hasWork = state.records.values.contains {
+            $0.phase == .pending && ($0.retryAt ?? .distantPast) <= now
+        }
+        return (scan, hasWork)
+    }
+
     public func discover(_ candidates: [Candidate]) throws {
+        _ = try reconcile(candidates, expected: nil)
+    }
+
+    private func reconcile(_ candidates: [Candidate], expected: Configuration?) throws -> Status {
         try update { state in
-            guard let config = state.configuration else { return }
+            guard let config = state.configuration, expected == nil || expected == config else { return }
             // Receipts for meetings that no longer exist locally would otherwise
             // accumulate forever. Unfinished work is removed by the worker.
             let current = Set(candidates.map(\.id))
@@ -205,18 +241,20 @@ public actor GoogleDriveAutomaticBackup {
         }
     }
 
-    private func update(_ change: (inout Status) -> Void) throws {
+    @discardableResult
+    private func update(_ change: (inout Status) -> Void) throws -> Status {
         let lock = try GoogleDriveFileLock(url: queueURL.appendingPathExtension("lock"), nonblocking: false)
         defer { lock.release() }
         var state = try readSettingAsideUndecodable()
+        let previous = state
+        change(&state)
+        guard state != previous else { return state }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let previous = try encoder.encode(state)
-        change(&state)
         let data = try encoder.encode(state)
-        guard data != previous else { return }
         try data.write(to: queueURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: queueURL.path)
+        return state
     }
 
     private func read() throws -> Status {
