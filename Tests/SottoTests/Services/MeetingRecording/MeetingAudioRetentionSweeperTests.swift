@@ -150,6 +150,9 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertEqual(unreachable.failedCount, 0)
         XCTAssertEqual(unreachable.skippedUnmanagedCount, 1)
         XCTAssertEqual(unreachable.detachedCount, 0)
+        _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now)
+        let skips = try repo.fetchRetentionAudit().filter { $0.meetingID == meeting.transcription.id && $0.outcome == .unmanaged }
+        XCTAssertEqual(skips.count, 1, "Repeated skips of the same retry must not flood history")
 
         try FileManager.default.moveItem(at: parked, to: meeting.folderURL)
         XCTAssertEqual(try sweeper.sweep(retention: .deleteAfterDays(30), now: now).detachedCount, 1)
