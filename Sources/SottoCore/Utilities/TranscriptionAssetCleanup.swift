@@ -24,6 +24,53 @@ public struct MeetingAudioDetachResult: Sendable {
     }
 }
 
+public struct MeetingAudioCleanupPreview: Equatable, Sendable {
+    public struct Meeting: Equatable, Sendable, Identifiable {
+        public var id: String { folder.path }
+        public let title: String
+        public var fileCount: Int { files.count }
+        public var estimatedBytes: Int64 { files.reduce(0) { $0 + $1.size } }
+        fileprivate let folder: URL
+        fileprivate let references: [MeetingAudioReference]
+        fileprivate let files: [AudioFile]
+    }
+
+    fileprivate struct AudioFile: Equatable, Sendable {
+        let url: URL
+        let size: Int64
+        let modified: Date
+        let device: UInt64
+        let inode: UInt64
+
+        init(_ url: URL, fileManager: FileManager) throws {
+            let attributes = try fileManager.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                let size = attributes[.size] as? NSNumber,
+                let modified = attributes[.modificationDate] as? Date,
+                let device = attributes[.systemNumber] as? NSNumber,
+                let inode = attributes[.systemFileNumber] as? NSNumber
+            else { throw MeetingAudioCleanupPreview.changed }
+            self.url = url
+            self.size = size.int64Value
+            self.modified = modified
+            self.device = device.uint64Value
+            self.inode = inode.uint64Value
+        }
+    }
+
+    fileprivate static var changed: TranscriptionAssetCleanupError {
+        .removalFailed(path: "", reason: "Meeting audio changed. Review the files again before clearing.")
+    }
+
+    public let meetings: [Meeting]
+    public let lockedSessions: [String]
+    public let excludedAudioCount: Int
+    public var fileCount: Int { meetings.reduce(0) { $0 + $1.fileCount } }
+    public var estimatedBytes: Int64 { meetings.reduce(0) { $0 + $1.estimatedBytes } }
+    public var canClear: Bool { !meetings.isEmpty && lockedSessions.isEmpty }
+    fileprivate let root: URL
+}
+
 public enum TranscriptionAssetCleanup {
     public static let unmanagedMeetingAudioMessage =
         "Meeting audio is not stored in Sotto's managed recordings folder."
@@ -270,18 +317,19 @@ public enum TranscriptionAssetCleanup {
     public static func clearManagedMeetingAudio(
         under directoryPath: String,
         repository: TranscriptionRepositoryProtocol,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        reviewed: MeetingAudioCleanupPreview? = nil
     ) throws -> [UUID] {
         let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true)
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
 
-        let storedPaths = try repository.storedMeetingAudioPaths()
+        let plan = try meetingAudioPlan(under: directoryPath, fileManager: fileManager,
+            references: repository.meetingAudioReferences(), includeExclusions: reviewed != nil)
+        if let reviewed, reviewed != plan { throw MeetingAudioCleanupPreview.changed }
         var removedPaths = Set<String>()
         do {
-            try removeManagedMeetingAudioFilesUnlocked(
-                under: directoryPath, fileManager: fileManager, storedPaths: storedPaths
-            ) { removed in
+            try removePlannedAudio(plan, fileManager: fileManager) { removed in
                 removedPaths.insert(removed.path)
             }
         } catch let removalError {
@@ -297,7 +345,9 @@ public enum TranscriptionAssetCleanup {
             }
             throw removalError
         }
-        return try repository.clearStoredAudioPathsForMeetingTranscriptions(under: directoryPath)
+        // A reviewed cleanup must never detach a reference outside the confirmed file set.
+        return try repository.clearStoredAudioPathsForMeetingTranscriptions(
+            under: directoryPath, matching: reviewed == nil ? nil : removedPaths)
     }
 
     public static func removeManagedMeetingAudioFiles(
@@ -309,68 +359,95 @@ public enum TranscriptionAssetCleanup {
 
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
-        try removeManagedMeetingAudioFilesUnlocked(under: directoryPath, fileManager: fileManager)
+        let plan = try meetingAudioPlan(under: directoryPath, fileManager: fileManager,
+            references: nil, includeExclusions: false)
+        try removePlannedAudio(plan, fileManager: fileManager)
     }
 
-    private static func removeManagedMeetingAudioFilesUnlocked(
-        under directoryPath: String,
-        fileManager: FileManager,
-        storedPaths: [String]? = nil,
-        didRemove: (URL) -> Void = { _ in }
-    ) throws {
-        let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
-        guard fileManager.fileExists(atPath: rootURL.path) else { return }
+    public static func previewMeetingAudio(
+        under directoryPath: String, repository: TranscriptionRepositoryProtocol,
+        fileManager: FileManager = .default
+    ) throws -> MeetingAudioCleanupPreview {
+        try meetingAudioPlan(under: directoryPath, fileManager: fileManager,
+            references: repository.meetingAudioReferences())
+    }
 
-        let sessionURLs = try fileManager.contentsOfDirectory(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsPackageDescendants]
-        )
-
-        let sessionFolders = sessionURLs.compactMap { sessionURL -> URL? in
-            guard let values = try? sessionURL.resourceValues(forKeys: [.isDirectoryKey]),
-                  values.isDirectory == true else { return nil }
-            return sessionURL.standardizedFileURL
+    private static func meetingAudioPlan(
+        under directoryPath: String, fileManager: FileManager, references: [MeetingAudioReference]?,
+        includeExclusions: Bool = true
+    ) throws -> MeetingAudioCleanupPreview {
+        let root = URL(fileURLWithPath: directoryPath, isDirectory: true).standardizedFileURL
+        let resolvedRoot = root.resolvingSymlinksInPath()
+        let folders: [URL]
+        do {
+            folders = try fileManager.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsPackageDescendants])
+        } catch CocoaError.fileReadNoSuchFile {
+            return MeetingAudioCleanupPreview(meetings: [], lockedSessions: [], excludedAudioCount: 0, root: root)
         }
-
-        for folderURL in sessionFolders {
-            try assertMeetingFolderUnlocked(
-                folderURL,
-                fileManager: fileManager,
-                message: "Refusing bulk audio cleanup while meeting folder is locked"
-            )
+        let byFolder = Dictionary(grouping: (references ?? []).filter { !$0.filePath.isEmpty }) {
+            URL(fileURLWithPath: $0.filePath).standardizedFileURL.deletingLastPathComponent()
+                .resolvingSymlinksInPath().path
         }
-
-        let filesByFolder = Dictionary(grouping: (storedPaths ?? []).filter { !$0.isEmpty }.map {
-            URL(fileURLWithPath: $0).standardizedFileURL
-        }) { $0.deletingLastPathComponent().resolvingSymlinksInPath().path }
-        for folderURL in sessionFolders {
-            let folder = folderURL.resolvingSymlinksInPath()
-            guard folder.deletingLastPathComponent().path == rootURL.resolvingSymlinksInPath().path else { continue }
-            let storedNames = Set((filesByFolder[folder.path] ?? []).map(\.lastPathComponent))
+        var meetings: [MeetingAudioCleanupPreview.Meeting] = []
+        var locked: [String] = []
+        var excluded = 0
+        for folder in folders.sorted(by: { $0.path < $1.path }) {
+            try Task.checkCancellation()
+            let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true,
+                folder.resolvingSymlinksInPath().deletingLastPathComponent().path == resolvedRoot.path
+            else { continue }
+            let rows = (byFolder[folder.resolvingSymlinksInPath().path] ?? []).sorted { $0.id.uuidString < $1.id.uuidString }
+            let title = rows.isEmpty ? folder.lastPathComponent : rows.map(\.fileName).joined(separator: ", ")
+            if fileManager.fileExists(atPath: MeetingRecordingLockFileStore.lockFileURL(for: folder).path) {
+                locked.append(title)
+                continue
+            }
+            let storedNames = Set(rows.map { URL(fileURLWithPath: $0.filePath).lastPathComponent })
             // Settings and CLI supply Library paths. The file-only helper also
             // supports legacy sessions identified by their canonical playback.
             // Recording metadata covers untranscribed sessions and rows whose
             // playback was already detached by a partial cleanup.
-            guard !storedNames.isEmpty || hasMeetingArtifactManifest(in: folderURL)
-                || fileManager.fileExists(atPath: MeetingRecordingMetadataStore.metadataURL(for: folderURL).path)
-                || (storedPaths == nil && MeetingArtifactAudioFileNames.resolvePlaybackURL(
-                    in: folderURL, fileManager: fileManager).exists)
-            else { continue }
-            try assertMeetingFolderUnlocked(
-                folderURL,
-                fileManager: fileManager,
-                message: "Refusing bulk audio cleanup after meeting folder became locked"
-            )
-            let plan = MeetingAudioRemovalPlan(
-                folderURL: folderURL,
-                candidates: try managedMeetingAudioFiles(in: folderURL, fileManager: fileManager).filter {
-                    let name = $0.lastPathComponent
-                    return storedNames.contains(name) || isStandardMeetingAudioFileName(name) || name == "source-capture.wav"
-                },
-                mixedAudioURL: nil
-            )
-            try removeMeetingAudioFiles(plan, fileManager: fileManager, didRemove: didRemove)
+            let owned = !storedNames.isEmpty || hasMeetingArtifactManifest(in: folder)
+                || fileManager.fileExists(atPath: MeetingRecordingMetadataStore.metadataURL(for: folder).path)
+                || (references == nil && MeetingArtifactAudioFileNames.resolvePlaybackURL(
+                    in: folder, fileManager: fileManager).exists)
+            guard owned || includeExclusions else { continue }
+            let audio = try managedMeetingAudioFiles(in: folder, fileManager: fileManager)
+            let selected = audio.filter {
+                let name = $0.lastPathComponent
+                return owned && (storedNames.contains(name) || isStandardMeetingAudioFileName(name) || name == "source-capture.wav")
+            }
+            excluded += audio.count - selected.count
+            guard !selected.isEmpty else { continue }
+            let files = try selected.sorted { $0.path < $1.path }.map {
+                try MeetingAudioCleanupPreview.AudioFile($0, fileManager: fileManager)
+            }
+            meetings.append(.init(title: title, folder: folder, references: rows, files: files))
+        }
+        return MeetingAudioCleanupPreview(
+            meetings: meetings, lockedSessions: locked, excludedAudioCount: excluded, root: root)
+    }
+
+    private static func removePlannedAudio(
+        _ plan: MeetingAudioCleanupPreview, fileManager: FileManager,
+        didRemove: (URL) -> Void = { _ in }
+    ) throws {
+        guard plan.lockedSessions.isEmpty else {
+            throw TranscriptionAssetCleanupError.removalFailed(
+                path: plan.root.path, reason: "meeting audio is still awaiting transcription or recovery")
+        }
+        for meeting in plan.meetings {
+            for file in meeting.files {
+                try assertMeetingFolderUnlocked(meeting.folder, fileManager: fileManager,
+                    message: "Refusing bulk audio cleanup after meeting folder became locked")
+                guard try MeetingAudioCleanupPreview.AudioFile(file.url, fileManager: fileManager) == file else {
+                    throw MeetingAudioCleanupPreview.changed
+                }
+                if try removeItem(at: file.url, fileManager: fileManager) { didRemove(file.url) }
+            }
         }
     }
 

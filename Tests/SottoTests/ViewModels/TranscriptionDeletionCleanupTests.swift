@@ -213,6 +213,63 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.path))
     }
 
+    func testCleanupPreviewMatchesOwnedFilesAndPreservesExcludedPaths() throws {
+        let folder = try makeTemporaryManagedMeetingFolder()
+        let root = folder.deletingLastPathComponent()
+        let repo = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let playback = folder.appendingPathComponent("meeting-playback.m4a")
+        let mic = folder.appendingPathComponent("microphone-raw.m4a")
+        let unrelated = folder.appendingPathComponent("personal.wav")
+        let album = root.appendingPathComponent("album")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
+        let song = album.appendingPathComponent("meeting.m4a")
+        for file in [playback, mic, unrelated, song] { try Data([1, 2, 3]).write(to: file) }
+        try repo.save(Transcription(fileName: "Standup", filePath: playback.path, status: .completed, sourceType: .meeting))
+        let skipped = Transcription(fileName: "Missing", filePath: root.appendingPathComponent("missing/a.m4a").path,
+                                    status: .completed, sourceType: .meeting)
+        try repo.save(skipped)
+
+        let preview = try TranscriptionAssetCleanup.previewMeetingAudio(under: root.path, repository: repo)
+        XCTAssertEqual(preview.meetings.map(\.title), ["Standup"])
+        XCTAssertEqual(preview.fileCount, 2)
+        XCTAssertEqual(preview.estimatedBytes, 6)
+        XCTAssertEqual(preview.excludedAudioCount, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: playback.path))
+        try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo, reviewed: preview)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: playback.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mic.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([1, 2, 3]))
+        XCTAssertEqual(try Data(contentsOf: song), Data([1, 2, 3]))
+        XCTAssertEqual(try repo.fetch(id: skipped.id)?.filePath, skipped.filePath)
+    }
+
+    func testReviewedCleanupRejectsNewLockAndChangedFilesBeforeRemoval() throws {
+        let folder = try makeTemporaryManagedMeetingFolder()
+        let root = folder.deletingLastPathComponent()
+        let repo = MockTranscriptionRepository()
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data([1]).write(to: audio)
+        repo.transcriptions = [Transcription(fileName: "Call", filePath: audio.path, status: .completed, sourceType: .meeting)]
+        let preview = try TranscriptionAssetCleanup.previewMeetingAudio(under: root.path, repository: repo)
+        let lock = MeetingRecordingLockFileStore.lockFileURL(for: folder)
+        try Data().write(to: lock)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: audio), Data([1]))
+        try FileManager.default.removeItem(at: lock)
+        let added = folder.appendingPathComponent("system-raw.m4a")
+        try Data([2]).write(to: added)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: added), Data([2]))
+        try FileManager.default.removeItem(at: added)
+        try Data([3]).write(to: audio, options: .atomic)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: audio), Data([3]))
+        XCTAssertEqual(repo.transcriptions.first?.filePath, audio.path)
+    }
+
     func testBulkCleanupRequiresSessionAndFileOwnership() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
