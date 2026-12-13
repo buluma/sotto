@@ -34,6 +34,10 @@ The local queue remembers the selected account and folder, pending revisions, an
 
 Local recording, transcription, deletion, and retention retain their existing behavior. Removing a local meeting does not delete its existing Drive folder. Updating an existing Drive copy follows the same file reconciliation as a manual upload. If that revision excludes audio removed by local retention, the previously managed remote audio can move to Drive Trash. Google Drive backup does not provide restore or database synchronization.
 
+## Check background activity
+
+Open **Background activity** in the Library header to see whether automatic Drive backup is off, idle, queued, active, paused, retrying, blocked or failed. An upload already in progress can finish while the queue is paused. Use **Google Drive backups** to reconnect, resume or retry. The activity panel only reads local queue and account state. It never stages a meeting or sends a Drive request.
+
 ## Verification
 
 Manual uploads still run through the preview sheet and are cancelled when it closes.

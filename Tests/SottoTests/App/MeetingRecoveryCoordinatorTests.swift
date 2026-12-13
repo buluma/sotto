@@ -45,6 +45,8 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
 
         await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .settings)
 
+        XCTAssertEqual(coordinator.activity.phase, .failed)
+        XCTAssertFalse(coordinator.activity.detail.contains("Damaged recording"))
         let attempts = await service.recoveryAttempts
         let discards = await service.discards
         XCTAssertEqual(attempts, [first.sessionId, broken.sessionId, last.sessionId])
@@ -78,6 +80,7 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
 
         await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .settings)
 
+        XCTAssertEqual(coordinator.activity.phase, .blocked)
         XCTAssertEqual(alerts.count, 2)
         let confirmation = alerts.dropFirst().first
         for recovery in recoveries {
@@ -89,6 +92,7 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
 
         confirm = true
         await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .settings)
+        XCTAssertEqual(coordinator.activity.phase, .idle)
         let confirmedDiscards = await service.discards
         XCTAssertEqual(confirmedDiscards, recoveries.map(\.sessionId))
     }

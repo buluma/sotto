@@ -538,6 +538,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func backgroundActivity() async -> LibraryActivity? {
+        guard let env = appEnvironment else { return nil }
+        let queue = meetingRecordingFlowCoordinator?.queuedMeetingTranscriptionIDs ?? []
+        let fileActive = transcriptionViewModel.isTranscribing || transcriptionViewModel.isBatchActive
+        let retry = transcriptionViewModel.canRetryTranscription
+        let repo = env.transcriptionRepo
+        let transcription = await Task.detached(priority: .utility) {
+            do {
+                return try repo.transcriptionActivity(
+                    meetingQueue: queue, fileActive: fileActive, fileRetryAvailable: retry)
+            } catch {
+                return BackgroundActivity(.failed, "Could not read Library status.")
+            }
+        }.value
+        let backup = await GoogleDriveAutomaticBackup.shared.activity()
+        return LibraryActivity(transcription: transcription, recovery: meetingRecoveryCoordinator.activity,
+            retention: meetingAudioRetentionSweepCoordinator.activity(for: env.runtimePreferences.meetingAudioRetention),
+            backup: backup)
+    }
+
     private func startAutomaticDriveBackup(repository: TranscriptionRepository) {
         // Its only controls live behind the meeting feature in the Library.
         guard AppFeatures.meetingRecordingEnabled else { return }
@@ -694,6 +714,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.onboardingWindowController.handleDictationDelivered(text)
         }
         meetingRecordingFlowCoordinator = runtime.meetingRecordingFlowCoordinator
+        libraryViewModel.backgroundActivityProvider = { [weak self] in
+            await self?.backgroundActivity()
+        }
         hotkeyCoordinator = runtime.hotkeyCoordinator
         meetingAutoStartCoordinator = runtime.meetingAutoStartCoordinator
         meetingAutoStopCoordinator = runtime.meetingAutoStopCoordinator
