@@ -98,10 +98,14 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
             var removedFiles = 0
             do {
                 if transcription.filePath == nil {
-                    try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
-                        for: transcription, repository: repository, fileManager: fileManager)
-                    detachedCount += 1
-                    record(.retryRemoved, transcription.id)
+                    if try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
+                        for: transcription, repository: repository, fileManager: fileManager) {
+                        detachedCount += 1
+                        record(.retryRemoved, transcription.id)
+                    } else {
+                        skippedUnmanagedCount += 1
+                        record(.unmanaged, transcription.id)
+                    }
                     continue
                 }
                 let result = try TranscriptionAssetCleanup.detachOwnedMeetingAudio(

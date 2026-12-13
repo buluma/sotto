@@ -12,6 +12,37 @@ final class MeetingAudioRetentionSweepCoordinator {
         category: "MeetingAudioRetention"
     )
 
+    private var runningGeneration: UUID?
+    private var lastOutcome: BackgroundActivity?
+
+    func activity(for retention: MeetingAudioRetention) -> BackgroundActivity {
+        switch retention.mode {
+        case .keepForever: return BackgroundActivity(.off, "Meeting audio is kept indefinitely.")
+        case .deleteImmediately: return BackgroundActivity(.idle, "Audio is removed after transcription.")
+        case .deleteAfterDays: break
+        }
+        if runningGeneration == sweepGeneration {
+            if lastOutcome?.phase == .failed {
+                return BackgroundActivity(.retrying, "Retrying expired audio cleanup.")
+            }
+            return BackgroundActivity(.active, "Checking expired meeting audio.")
+        }
+        if launchRecoveryTask != nil {
+            return BackgroundActivity(.blocked, "Waiting for the launch recovery check.")
+        }
+        if let lastOutcome { return lastOutcome }
+        if shouldRunSweep(now: now()) {
+            return BackgroundActivity(.queued, "Due at the next retention check.")
+        }
+        return BackgroundActivity(.idle, "No scheduled check due.")
+    }
+
+    private func beginSweep(generation: UUID) -> Bool {
+        guard generation == sweepGeneration, !Task.isCancelled else { return false }
+        runningGeneration = generation
+        return true
+    }
+
     private(set) var sweepTask: Task<Void, Never>?
     private var launchRecoveryTask: Task<Void, Never>?
     private var sweepGeneration = UUID()
@@ -89,6 +120,7 @@ final class MeetingAudioRetentionSweepCoordinator {
                 sweepGeneration = UUID()
                 sweepTask?.cancel()
                 sweepTask = nil
+                lastOutcome = nil
             }
             return
         }
@@ -111,6 +143,7 @@ final class MeetingAudioRetentionSweepCoordinator {
             }
             guard !Task.isCancelled else { return }
 
+            guard await self?.beginSweep(generation: generation) == true else { return }
             do {
                 let result = try MeetingAudioRetentionSweeper(repository: repository)
                     .sweep(retention: retention, now: sweepNow)
@@ -131,10 +164,16 @@ final class MeetingAudioRetentionSweepCoordinator {
     }
 
     private func finishSweep(_ result: MeetingAudioRetentionSweepResult, at date: Date, generation: UUID) {
+        if runningGeneration == generation { runningGeneration = nil }
         logSweepResult(result)
         // Synchronous cleanup may finish after cancellation or a replacement sweep.
         guard generation == sweepGeneration, !Task.isCancelled else { return }
         if result.failedCount == 0 {
+            if result.skippedLockedCount > 0 {
+                lastOutcome = BackgroundActivity(.blocked, "Last check skipped locked sessions · \(result.skippedLockedCount).")
+            } else {
+                lastOutcome = BackgroundActivity(.idle, "Last check removed audio from \(result.detachedCount) meetings.")
+            }
             defaults.set(date, forKey: UserDefaultsAppRuntimePreferences.lastMeetingAudioRetentionSweepAtKey)
         } else {
             markSweepDue()
@@ -142,12 +181,14 @@ final class MeetingAudioRetentionSweepCoordinator {
     }
 
     private func failSweep(_ error: Error, generation: UUID) {
+        if runningGeneration == generation { runningGeneration = nil }
         logSweepFailure(error)
         guard generation == sweepGeneration, !Task.isCancelled else { return }
         markSweepDue()
     }
 
     private func markSweepDue() {
+        lastOutcome = BackgroundActivity(.failed, "Cleanup failed. Sotto will retry on the next launch or activation.")
         defaults.removeObject(forKey: UserDefaultsAppRuntimePreferences.lastMeetingAudioRetentionSweepAtKey)
     }
 

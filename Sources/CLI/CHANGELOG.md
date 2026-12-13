@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 
 ## Unreleased
 
+- Added `history integrity [--json]` to inspect meeting audio, manifests, conflicts and orphaned sessions without repairs or uploads.
+- `history clear-meeting-audio` uses the same file selection as the Settings preview and rechecks file identity before removal. Its flags and confirmation behavior are unchanged.
 - `history clear-meeting-audio` records bulk cleanup results in local retention history. Command output and exit codes are unchanged.
 
 - Breaking: `history clear-meeting-audio` rejects an alternate `--database` before opening the database or clearing app recordings. Scripts that passed a non-app `--database` now fail with a validation error. Debug/test builds can pair an alternate database with an explicit `--meeting-recordings-directory` that differs from the app recording directory.

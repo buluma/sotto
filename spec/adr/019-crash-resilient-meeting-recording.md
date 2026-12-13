@@ -116,6 +116,8 @@ Retention history records lock skips and pending-source cleanup outcomes locally
 
 When manual bulk audio cleanup stops on a removal error, it reconciles the stored playback paths for files already removed under the same media mutation lease. The caller still receives the removal error.
 
+A Settings preview grants no ownership over meeting media. Confirmation rechecks the plan under the media mutation lease. A newly locked session blocks deletion even when it appeared eligible during review.
+
 ### 4. Phased rollout
 
 **Phase 1 (smaller, ships first):** Lock file + recovery flow only, keeping the current `AVAudioFile` writer. The recovery scan finds crashed sessions; the audio files may not be playable as-is, but the *UX surface* is in place. Phase 1 attempts repair via `AVAssetExportSession` first; if that fails, it surfaces a "partial recording detected, audio not recoverable" notice with the option to delete or keep the folder for later manual recovery.

@@ -314,6 +314,8 @@ Recovery discovery checks short nonempty source files for decodable audio before
 
 If bulk cleanup stops after removing some audio, it detaches the playback paths for those files under the same media mutation lease, keeps the other playback references, and reports the removal error.
 
+Settings builds a read-only preview before bulk removal and validates it again under the lease. The estimate sums eligible file lengths. Actual space freed can differ for shared or compressed storage.
+
 ### External recording import
 
 [ADR-030](adr/030-external-meeting-import.md) and the [meeting import contract](contracts/meeting-import-v1.md) govern one-file imports. The app and CLI normalize a supported local audio/video file into an owned, system-only meeting archive: `system-raw.m4a`, zero-offset alignment metadata, and canonical `meeting-playback.m4a` bytes through a hard link or copy fallback. The external source is never moved, modified, renamed, or deleted.

@@ -461,6 +461,15 @@ public final class MeetingArtifactStore: MeetingArtifactStoring, @unchecked Send
         return snapshot
     }
 
+    static func manifestMeetingID(_ data: Data) -> UUID? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let manifest = try? decoder.decode(MeetingArtifactManifest.self, from: data),
+            manifest.schema == schema, manifest.schemaVersion == schemaVersion
+        else { return nil }
+        return manifest.meeting.id
+    }
+
     public static func sessionFolderURL(for transcription: Transcription) -> URL? {
         guard transcription.sourceType == .meeting else {
             return nil
@@ -553,7 +562,7 @@ public final class MeetingArtifactStore: MeetingArtifactStoring, @unchecked Send
     }
 }
 
-private struct MeetingArtifactManifest: Codable {
+struct MeetingArtifactManifest: Codable {
     let schema: String
     let schemaVersion: Int
     let generatedAt: Date
@@ -580,7 +589,7 @@ private struct MeetingArtifactManifest: Codable {
     }
 }
 
-private struct MeetingArtifactMeetingSummary: Codable {
+struct MeetingArtifactMeetingSummary: Codable {
     let id: UUID
     let title: String
     let createdAt: Date
@@ -623,7 +632,7 @@ private struct MeetingArtifactMeetingSummary: Codable {
     }
 }
 
-private struct MeetingArtifactFiles: Codable {
+struct MeetingArtifactFiles: Codable {
     let folderPath: String
     let playbackAudioPath: String?
     let rawMicrophoneAudioPath: String?
@@ -653,7 +662,7 @@ private struct MeetingArtifactFiles: Codable {
     }
 }
 
-private struct MeetingArtifactTranscript: Codable {
+struct MeetingArtifactTranscript: Codable {
     let id: UUID
     let title: String
     let createdAt: Date
@@ -743,7 +752,7 @@ private struct MeetingArtifactTranscript: Codable {
     }
 }
 
-private struct MeetingArtifactTranscriptSegment: Codable {
+struct MeetingArtifactTranscriptSegment: Codable {
     let id: UUID
     let startMs: Int
     let endMs: Int
@@ -778,7 +787,7 @@ private struct MeetingArtifactTranscriptSegment: Codable {
     }
 }
 
-private struct MeetingArtifactSpeakerSpan: Codable {
+struct MeetingArtifactSpeakerSpan: Codable {
     let wordRange: TranscriptSegmentWordRange
     let speakerId: String?
     let speakerLabel: String
@@ -796,7 +805,7 @@ private struct MeetingArtifactSpeakerSpan: Codable {
     }
 }
 
-private struct MeetingArtifactPromptResult: Codable {
+struct MeetingArtifactPromptResult: Codable {
     let index: Int
     let id: UUID
     let name: String
@@ -854,7 +863,7 @@ private struct MeetingArtifactPromptResult: Codable {
     }
 }
 
-private struct MeetingArtifactPromptResultFile: Codable {
+struct MeetingArtifactPromptResultFile: Codable {
     let id: UUID
     let name: String
     let path: String

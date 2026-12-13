@@ -748,6 +748,7 @@ Audio path is computed from ID by default. Files stored as WAV (16kHz mono). Use
 - [x] Stop mode switch works correctly for both modes
 - [x] Storage controls whether dictation audio is saved
 - [x] Meeting audio retention keeps transcripts while allowing audio to be kept forever, deleted after N days, or deleted after transcription
+- [x] Settings previews affected meetings, file counts, estimated space and exclusions before clearing audio. Locked sessions block cleanup and changed files require another review.
 - [x] View retention history in Settings shows recent local cleanup decisions and retry outcomes without transcript content.
 - [x] YouTube storage toggle controls whether downloaded URL audio is kept after transcription
 - [x] "Clear All" requires confirmation, deletes audio files and database entries
@@ -1644,10 +1645,13 @@ Embedded video/audio playback, split-pane detail view, synced transcript highlig
 - [x] Thumbnail grid layout with cards (YouTube thumbnails downloaded, embedded local artwork cached, local video frames extracted via FFmpeg)
 - [x] Filter bar: All / YouTube / Local / Favorites
 - [x] Search across transcription titles and content
+- [x] **Background activity** in the Library header shows transcription, recording recovery, meeting audio retention and automatic Drive backup in one read-only panel. It refreshes every three seconds while open. Details use counts and fixed guidance without titles, paths, transcripts, account identifiers or raw errors.
 - [x] Sort by date (newest/oldest)
 - [x] Local transcription rows can be renamed from the Library and detail header; rename stores app metadata only and does not rename, move, or retain the original source file
 - [x] Multi-select cleanup with `Select Many...`, `Select All`, clear/cancel, and contextual destructive confirmations
 - [x] Meeting cleanup supports both full deletion and `Remove Audio Only...`; optional notes, AI results, and chats are removed only by full meeting deletion
+
+The panel reads current work from the existing coordinators. After restart, Library failures and Drive queue states come from disk, recovery follows normal lock discovery and retention uses the existing last-success timestamp. In-flight operations and detailed sweep outcomes are session-only. A persisted processing row alone does not prove a live worker. Opening the panel never starts a retry, recovery scan, retention sweep or upload.
 
 Visible transcription titles are source-aware. Meeting rows use their meeting `fileName`. Local file rows use a non-empty user `titleOverride` when explicitly renamed, then the original media `fileName`; transcript-derived opening words never replace that source identity. URL rows retain the non-empty `titleOverride`, `derivedTitle`, then `fileName` fallback. Library cards, detail headers, title sort, agent-facing title fields, and GUI export filename suggestions use that effective title. Search still matches the override, original filename, derived title, and transcript content. `sotto-cli history rename --title` uses the same gates: meetings update `fileName`, local files update `titleOverride`, and URL/podcast rows are rejected. Public CLI exact-name lookup and export defaults remain tied to `fileName`.
 

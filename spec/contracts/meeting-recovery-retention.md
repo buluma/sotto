@@ -15,6 +15,10 @@ Meeting recording folders contain user data while capture, mixing, transcription
 - `MeetingAudioRetentionSweeper`: detaches completed meeting audio after the configured retention window.
 - `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present. Clearing the app recording directory, including through a path alias, requires the app database. Debug/test callers using an alternate database must explicitly pass a separate `--meeting-recordings-directory`. The command validates the pairing before opening the database or creating directories.
 
+Settings and CLI bulk cleanup require a Library meeting audio path, a Sotto artifact manifest or Sotto recording metadata in each session folder. Only registered playback filenames, current and legacy meeting tracks, and the compatible source-capture.wav file are eligible. Other audio in a shared root stays untouched. Lock checks still precede removal.
+
+Settings **Review…** scans without mutating files or Library rows. It lists affected session titles (folder names when unregistered), eligible file counts and estimated logical bytes. It counts unrelated visible audio separately. Any session lock blocks the whole action. Cancel discards the review. Confirmation rebuilds the same plan under the media mutation lease and refuses a stale review before removal. Each removal rechecks its lock, file identity, size and modification time. Only paths actually removed are detached by reviewed cleanup. The CLI does not require an interactive preview.
+
 ## Consumers
 
 - Launch/settings recovery UI.
@@ -106,11 +110,15 @@ After writer finalization, Stop inspects every settled source in microphone, the
 
 Inspection failure finishes the live session, releases its speech-engine lease, and clears recording state before returning a storage error, allowing another recording to start. The retained marker does not guarantee immediate same-process recovery. Pending writers remain excluded from inspection and retain their existing ownership protection; genuinely empty sessions are deleted only when no writer finalization remains pending.
 
+## Bulk cleanup reconciliation
+
+Unreviewed bulk cleanup (the CLI) clears Library audio paths only for removed or confirmed missing files after enumeration. It reports skipped surviving audio and unreadable metadata as incomplete cleanup. A cleanup reviewed in Settings detaches only the files it removed. On a thrown removal error, either path reconciles only confirmed removals from this attempt.
+
 ## Retention Rule
 
 Scheduled retention selects completed meetings by `COALESCE(audioRetentionStartedAt, createdAt)` and uses the same effective date for in-memory policy decisions. Split eligibility uses that clock as well. External imports retain their historical `createdAt` while a fresh `audioRetentionStartedAt` starts the owned copy's retention window. A nullable additive migration leaves legacy rows unchanged. Whole-row completion merges preserve the stored clock; retranscription and rename do not restart it. The [import contract](meeting-import-v1.md) defines source ownership and interrupted-import recovery through this existing lifecycle.
 
-If a source removal fails after playback disappears, SQLite clears playback and sets the internal audioCleanupPending flag atomically. Existing rows default to false. Age-based retention retries standard source files in the retained session folder under the media lease and lock checks. The pending flag clears only after successful cleanup. Ordinary detached rows remain excluded.
+If a source removal fails after playback disappears, SQLite clears playback and sets the internal audioCleanupPending flag atomically. Existing rows default to false. Age-based retention retries standard source files in the retained session folder under the media lease and lock checks. The pending flag clears only after successful cleanup. If the row changed or its folder cannot currently be proven to be a meeting folder (moved, deleted or on an unmounted volume), the sweep counts the row as skipped rather than failed and keeps the flag for a later sweep. Ordinary detached rows remain excluded.
 
 Settings shows the last 100 decisions from age-based sweeps and manual bulk cleanup in local insertion order, newest first. A sweep counts completed meetings with audio inside the retention window using the same effective clock. Expired sessions record their meeting ID and outcome, including lock and ownership skips, failed or incomplete removal, and subsequent pending-source retries. A sweep skips a decision that repeats the latest one recorded for the same meeting, or for the same outcome when no meeting applies, so reruns after a failed sweep do not evict older history. Bulk cleanup records file counts, and Settings records active recording and recovery refusals. The audit excludes titles, paths, transcripts and raw errors. Persistence is best effort and never controls removal, lock checks or retry scheduling. Capture-time deletion and individual library deletions are outside this history.
 
