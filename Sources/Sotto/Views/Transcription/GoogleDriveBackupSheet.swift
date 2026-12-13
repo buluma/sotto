@@ -5,6 +5,7 @@ import SottoViewModels
 import UniformTypeIdentifiers
 
 struct GoogleDriveBackupSheet: View {
+    var library: TranscriptionLibraryViewModel? = nil
     var sources: (@Sendable () async throws -> [MeetingDriveBackupSource])? = nil
     @State private var automaticStatus: GoogleDriveAutomaticBackup.Status?
     @State private var automaticError: String?
@@ -30,6 +31,7 @@ struct GoogleDriveBackupSheet: View {
                     if model.identity != nil { destinationControls }
                     Divider()
                     if sources == nil {
+                        restoreControls
                         automaticControls
                     } else {
                         preview
@@ -94,6 +96,35 @@ struct GoogleDriveBackupSheet: View {
             )
         }
         .onDisappear { Task { await model.close() } }
+    }
+
+    @ViewBuilder
+    private var restoreControls: some View {
+        if let library, model.identity != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Restore a meeting").font(.headline)
+                Text("Open a meeting folder above, then preview its backup. Existing meetings are never replaced.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Preview this folder…") { model.previewRestore() }
+                    .sottoAction(.secondary).disabled(model.path.count < 2)
+                if let preview = model.restorePreview {
+                    Text(preview.title).font(.headline)
+                    Text(preview.date.formatted() + " · " +
+                        ByteCountFormatter.string(fromByteCount: preview.bytes, countStyle: .file))
+                    Text(preview.id.uuidString).textSelection(.enabled)
+                    Text(preview.files.joined(separator: " · ")).font(.caption)
+                    if preview.legacy {
+                        Text("Older backup. File integrity can be checked, but files may come from different revisions.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Restores saved text, notes, prompt results and listed audio. Labels and correction history are excluded. Local retention applies. Automatic backup may upload the restored meeting and replace the Drive copy.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Restore to Library") { model.restore(into: library) }.sottoAction(.primary)
+                }
+            }
+            .disabled(model.isBusy)
+            Divider()
+        }
     }
 
     private var automaticControls: some View {

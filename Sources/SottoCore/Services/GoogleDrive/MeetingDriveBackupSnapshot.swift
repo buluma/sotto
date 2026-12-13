@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct MeetingDriveBackupSource: Sendable {
@@ -61,6 +62,12 @@ public actor MeetingDriveBackupPreparer {
         }
     }
 
+    static let retainedNames = [
+        "meeting-playback.m4a", "microphone-raw.m4a", "system-raw.m4a",
+        "microphone-cleaned.m4a", "microphone.m4a", "system.m4a",
+        "meeting-recording-metadata.json",
+    ]
+
     private func prepare(_ source: MeetingDriveBackupSource) async throws -> MeetingDriveBackupSnapshot {
         let fm = FileManager.default
         var transcription = source.projection.automaticTranscription
@@ -73,16 +80,11 @@ public actor MeetingDriveBackupPreparer {
             .appendingPathComponent(transcription.id.uuidString, isDirectory: true)
         // No directory enumeration of the source: locks, scratch files, and
         // unrelated user files must never silently become upload candidates.
-        let retainedNames = [
-            "meeting-playback.m4a", "microphone-raw.m4a", "system-raw.m4a",
-            "microphone-cleaned.m4a", "microphone.m4a", "system.m4a",
-            "meeting-recording-metadata.json",
-        ]
         let folder = fm.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("sotto-drive-backup-\(UUID().uuidString)")
         try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            for name in retainedNames {
+            for name in Self.retainedNames {
                 try Task.checkCancellation()
                 let from = original.appendingPathComponent(name)
                 guard fm.fileExists(atPath: from.path) else { continue }
@@ -126,6 +128,26 @@ public actor MeetingDriveBackupPreparer {
                     try text.write(to: url, atomically: true, encoding: .utf8)
                 }
             }
+            // The manifest uploads last. Bind all root payloads to this revision so an
+            // interrupted update cannot silently mix the previous and current backup.
+            let manifestURL = folder.appendingPathComponent("manifest.json")
+            let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+            var checksums: [String: String] = [:]
+            for file in try listFiles(in: folder)
+            where !file.relativePath.contains("/") && file.relativePath != "manifest.json" {
+                let handle = try FileHandle(forReadingFrom: file.url)
+                defer { try? handle.close() }
+                var hash = SHA256()
+                while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+                    try Task.checkCancellation()
+                    hash.update(data: data)
+                }
+                checksums[file.relativePath] = hash.finalize().map { String(format: "%02x", $0) }.joined()
+            }
+            guard var object = manifest else { throw GoogleDriveError.message("Invalid meeting manifest.") }
+            object["driveSHA256"] = checksums
+            try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                .write(to: manifestURL, options: .atomic)
             try Task.checkCancellation()
             return MeetingDriveBackupSnapshot(
                 id: transcription.id, title: transcription.fileName,

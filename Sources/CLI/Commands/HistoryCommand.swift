@@ -9,6 +9,7 @@ struct HistoryCommand: AsyncParsableCommand {
         subcommands: [
             DictationsSubcommand.self,
             TranscriptionsSubcommand.self,
+            LibraryIntegritySubcommand.self,
             SearchSubcommand.self,
             SearchTranscriptionsSubcommand.self,
             DeleteDictationSubcommand.self,
@@ -22,6 +23,52 @@ struct HistoryCommand: AsyncParsableCommand {
         ],
         defaultSubcommand: DictationsSubcommand.self
     )
+}
+
+struct LibraryIntegritySubcommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "integrity", abstract: "Check meeting audio, artifacts and recording locks without making changes.")
+
+    @Option(help: "Existing SQLite database. Pair an alternate database with --meeting-recordings-directory.")
+    var database: String?
+
+    @Option(help: "Meeting recordings root to scan for orphaned sessions.")
+    var meetingRecordingsDirectory: String?
+
+    @Flag(name: .long, help: "Emit JSON instead of human-readable output.")
+    var json = false
+
+    func run() throws {
+        try emitJSONOrRethrow(json: json) {
+            // resolvedDatabasePath creates directories, even for an absent database.
+            let databasePath = database.map(expandTilde) ?? AppPaths.databasePath
+            let root: URL
+            if let directory = meetingRecordingsDirectory {
+                guard !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ValidationError("Provide a nonempty recordings directory.")
+                }
+                root = URL(fileURLWithPath: expandTilde(directory), isDirectory: true)
+            } else {
+                guard database == nil || databasePath == AppPaths.databasePath else {
+                    throw ValidationError("An alternate database requires --meeting-recordings-directory.")
+                }
+                root = meetingRecordingsRootURL(defaults: AppPaths.appDefaults())
+            }
+            let report = try LibraryIntegrity.check(databasePath: databasePath, recordingsRoot: root)
+            if json {
+                try printJSON(report)
+                return
+            }
+            print("Meetings checked: \(report.meetingsChecked)")
+            print("Detached audio: \(report.detachedCount)")
+            print("Protected sessions: \(report.protectedCount)")
+            print("Findings: \(report.findings.count)")
+            for finding in report.findings {
+                let fields = [finding.kind.rawValue, finding.meetingID?.uuidString, finding.path]
+                print(fields.compactMap { $0 }.joined(separator: "  "))
+            }
+        }
+    }
 }
 
 struct DictationsSubcommand: ParsableCommand {

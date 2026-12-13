@@ -132,6 +132,7 @@ final class MeetingAudioRetentionSweepCoordinatorTests: XCTestCase {
         }
         await coordinator.sweepTask?.value
 
+        XCTAssertEqual(coordinator.activity(for: .deleteAfterDays(7)).phase, .failed)
         XCTAssertNil(defaults.object(forKey: lastSweepKey))
         XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
         XCTAssertEqual(try repository.fetch(id: transcription.id)?.filePath, audioURL.path)
@@ -140,6 +141,7 @@ final class MeetingAudioRetentionSweepCoordinatorTests: XCTestCase {
         coordinator.scheduleForegroundSweepIfDue(repository: repository, retention: .deleteAfterDays(7))
         await coordinator.sweepTask?.value
 
+        XCTAssertEqual(coordinator.activity(for: .deleteAfterDays(7)).phase, .idle)
         XCTAssertEqual(defaults.object(forKey: lastSweepKey) as? Date, sweepNow)
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
         let retained = try XCTUnwrap(repository.fetch(id: transcription.id))
@@ -165,6 +167,7 @@ final class MeetingAudioRetentionSweepCoordinatorTests: XCTestCase {
         )
 
         try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(coordinator.activity(for: .deleteAfterDays(7)).phase, .blocked)
         XCTAssertTrue(repository.cutoffs.isEmpty)
 
         await recoveryGate.open()

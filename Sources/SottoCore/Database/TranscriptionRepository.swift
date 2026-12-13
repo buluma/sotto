@@ -45,7 +45,15 @@ public struct TranscriptEditSnapshot: Sendable {
     }
 }
 
+public struct MeetingAudioReference: Decodable, FetchableRecord, Sendable, Equatable {
+    let id: UUID
+    let fileName: String
+    let filePath: String
+}
+
 public protocol TranscriptionRepositoryProtocol: Sendable {
+    func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws
+    func meetingAudioReferences() throws -> [MeetingAudioReference]
     func save(_ transcription: Transcription) throws
     func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot
     func updateTranscriptText(_ text: String?, expected: TranscriptEditSnapshot) throws -> Transcription
@@ -57,6 +65,7 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
     func savePreservingUserMetadata(_ transcription: Transcription, originalFileName: String) throws -> Transcription
     func fetch(id: UUID) throws -> Transcription?
     func fetchAll(limit: Int?) throws -> [Transcription]
+    func storedMeetingAudioPaths() throws -> [String]
     func fetchLibraryPage(query: TranscriptionLibraryQuery) throws -> TranscriptionLibraryPage
     func fetchLibraryItem(id: UUID) throws -> TranscriptionLibraryItem?
     func fetchByFilePath(_ filePath: String, sourceType: Transcription.SourceType?) throws -> [Transcription]
@@ -95,6 +104,21 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
 }
 
 extension TranscriptionRepositoryProtocol {
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        throw GoogleDriveError.message("This Library does not support meeting restore.")
+    }
+
+    public func storedMeetingAudioPaths() throws -> [String] {
+        try meetingAudioReferences().map(\.filePath)
+    }
+
+    public func meetingAudioReferences() throws -> [MeetingAudioReference] {
+        try fetchAll(limit: nil).compactMap { row in
+            guard row.sourceType == .meeting, let path = row.filePath else { return nil }
+            return MeetingAudioReference(id: row.id, fileName: row.fileName, filePath: path)
+        }
+    }
+
     // Adapters must implement atomic edit semantics explicitly; never emulate
     // them with a fetch followed by an upsert.
     public func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot {
@@ -324,6 +348,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        try dbQueue.write { db in
+            // An import racing another writer must never upsert either meeting or prompt results.
+            try meeting.insert(db)
+            for result in results { try result.insert(db) }
+        }
+    }
+
     public func save(_ transcription: Transcription) throws {
         try dbQueue.write { db in
             try transcription.save(db)
@@ -352,6 +384,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
     public func fetch(id: UUID) throws -> Transcription? {
         try dbQueue.read { db in
             try Transcription.fetchOne(db, key: id)
+        }
+    }
+
+    public func meetingAudioReferences() throws -> [MeetingAudioReference] {
+        try dbQueue.read { db in
+            try MeetingAudioReference.fetchAll(
+                db, sql: "SELECT id, fileName, filePath FROM transcriptions WHERE sourceType = ? AND filePath IS NOT NULL",
+                arguments: [Transcription.SourceType.meeting.rawValue])
         }
     }
 
@@ -629,6 +669,83 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
                 .filter(Transcription.Columns.status == status.rawValue)
                 .order(Transcription.Columns.createdAt.desc)
                 .fetchAll(db)
+        }
+    }
+
+    /// Only identifiers and states cross the database boundary. A queued retry may
+    /// still have a persisted error until the worker claims the row.
+    public func transcriptionActivity(
+        meetingQueue: Set<UUID>, fileActive: Bool, fileRetryAvailable: Bool
+    ) throws -> BackgroundActivity {
+        struct State: Decodable, FetchableRecord {
+            let id: UUID
+            let status: String
+        }
+        let rows = try dbQueue.read { db in
+            try State.fetchAll(db, sql: "SELECT id, status FROM transcriptions WHERE status IN (?, ?)",
+                arguments: [Transcription.TranscriptionStatus.error.rawValue,
+                            Transcription.TranscriptionStatus.processing.rawValue])
+        }
+        var failures = 0
+        var processing = 0
+        for row in rows {
+            guard !meetingQueue.contains(row.id) else { continue }
+            if row.status == Transcription.TranscriptionStatus.error.rawValue {
+                failures += 1
+            } else {
+                processing += 1
+            }
+        }
+        var details: [String] = []
+        if fileActive { details.append("Transcribing media.") }
+        if !meetingQueue.isEmpty { details.append("Meeting queue · \(meetingQueue.count).") }
+        if failures > 0 { details.append("Failed in Library · \(failures).") }
+        if fileRetryAvailable { details.append("Retry available in Transcription.") }
+        if fileActive || !meetingQueue.isEmpty {
+            return BackgroundActivity(.active, details.joined(separator: " "))
+        }
+        if processing > 0 { details.append("Marked processing · \(processing).") }
+        if failures > 0 || fileRetryAvailable {
+            return BackgroundActivity(.failed, details.joined(separator: " "))
+        }
+        if processing > 0 { return BackgroundActivity(.queued, details.joined(separator: " ")) }
+        return BackgroundActivity(.idle, "No pending transcriptions.")
+    }
+
+    /// DatabaseQueue uses one connection. total_changes() tracks writes on
+    /// it, while data_version changes for commits from other connections.
+    struct BackupChangeToken: Equatable {
+        let queue: ObjectIdentifier
+        let localChanges: Int
+        let externalVersion: Int
+    }
+
+    func backupChangeToken() throws -> BackupChangeToken {
+        try dbQueue.read { db in
+            let local = try Int.fetchOne(db, sql: "SELECT total_changes()") ?? 0
+            let external = try Int.fetchOne(db, sql: "PRAGMA data_version") ?? 0
+            return BackupChangeToken(queue: ObjectIdentifier(dbQueue), localChanges: local, externalVersion: external)
+        }
+    }
+
+    /// Missing from completed-only discovery can also mean retranscription.
+    /// Check only unmatched queue IDs, regardless of their current status.
+    func missingTranscriptionIDs(_ ids: Set<UUID>) throws -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
+        return try dbQueue.read { db in
+            var missing = ids
+            let keys = Array(ids)
+            // Stay below SQLite's bind limit even after a bulk Library deletion.
+            let batchSize = 500
+            for start in stride(from: 0, to: keys.count, by: batchSize) {
+                let batch = keys[start..<min(start + batchSize, keys.count)]
+                let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ", ")
+                let existing = try UUID.fetchAll(
+                    db, sql: "SELECT id FROM transcriptions WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(batch))
+                missing.subtract(existing)
+            }
+            return missing
         }
     }
 

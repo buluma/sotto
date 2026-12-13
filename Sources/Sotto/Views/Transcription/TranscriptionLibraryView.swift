@@ -32,6 +32,7 @@ struct TranscriptionLibraryView: View {
     @State private var splitOperationId: UUID?
     @State private var audioSaveErrorMessage: String?
     @State private var showingBulkExportOptions = false
+    @State private var showsBackgroundActivity = false
     @State private var showsAutomaticDriveBackup = false
     @State private var driveBackupSelection: DriveBackupSelection?
     @AppStorage("com.sotto.libraryBulkExportFormat")
@@ -139,6 +140,20 @@ struct TranscriptionLibraryView: View {
         .accessibilityLabel("Library layout")
         .frame(width: 76)
         .help(libraryLayoutMode == .grid ? "Switch to list view" : "Switch to grid view")
+
+        if let read = viewModel.backgroundActivityProvider {
+            Button {
+                showsBackgroundActivity = true
+            } label: {
+                Label("Background activity", systemImage: "list.bullet.rectangle")
+                    .labelStyle(.iconOnly)
+            }
+            .sottoAction(.secondary)
+            .help("Background activity")
+            .sheet(isPresented: $showsBackgroundActivity) {
+                BackgroundActivitySheet(read: read)
+            }
+        }
 
         if AppFeatures.meetingRecordingEnabled, viewModel.driveBackupSourcesProvider != nil {
             Button {
@@ -323,7 +338,7 @@ struct TranscriptionLibraryView: View {
     private var presentationContent: some View {
         secondaryAlertsContent
             .sheet(isPresented: $showsAutomaticDriveBackup) {
-                GoogleDriveBackupSheet()
+                GoogleDriveBackupSheet(library: viewModel)
             }
             .sheet(item: $driveBackupSelection) { selection in
                 if let provider = viewModel.driveBackupSourcesProvider {

@@ -28,7 +28,7 @@ public actor GoogleDriveAutomaticBackup {
         public fileprivate(set) var paused: Bool
     }
 
-    public struct Entry: Codable, Identifiable, Sendable {
+    public struct Entry: Codable, Identifiable, Equatable, Sendable {
         public enum Phase: String, Codable, Sendable {
             case pending, uploaded, signInRequired, failed
         }
@@ -41,7 +41,7 @@ public actor GoogleDriveAutomaticBackup {
         var retryAt: Date?
     }
 
-    public struct Status: Codable, Sendable {
+    public struct Status: Codable, Equatable, Sendable {
         public fileprivate(set) var configuration: Configuration?
         var records: [UUID: Entry] = [:]
         public var entries: [Entry] {
@@ -59,6 +59,8 @@ public actor GoogleDriveAutomaticBackup {
     private let uploader: any GoogleDriveBackingUp
     private let preparer: MeetingDriveBackupPreparer
     private var active = false
+    private var uploading: (generation: UUID, candidate: Candidate)?
+    private var lastScan: (generation: UUID, token: TranscriptionRepository.BackupChangeToken, date: Date)?
 
     public init(
         queueURL: URL? = nil, account: GoogleDriveAccount = .shared,
@@ -72,6 +74,54 @@ public actor GoogleDriveAutomaticBackup {
         self.account = account
         self.uploader = uploader
         self.preparer = preparer
+    }
+
+    /// Unlike status(), observing activity must never repair or rewrite a damaged queue.
+    public func activity() async -> BackgroundActivity {
+        let state: Status
+        do {
+            state = try read()
+        } catch {
+            return BackgroundActivity(.failed, "Could not read the automatic backup queue.")
+        }
+        guard let config = state.configuration else {
+            return BackgroundActivity(.off, "Automatic Drive backup is disabled.")
+        }
+        let inFlight = uploading?.generation == config.generation
+        var pending = 0
+        var retries = 0
+        var failures = 0
+        var needsSignIn = false
+        for entry in state.records.values {
+            switch entry.phase {
+            case .uploaded: continue
+            case .failed: failures += 1
+            case .signInRequired: needsSignIn = true
+            case .pending:
+                if inFlight, uploading?.candidate == entry.candidate { continue }
+                pending += 1
+                if entry.retryAt != nil { retries += 1 }
+            }
+        }
+        var details: [String] = []
+        if inFlight { details.append("Backing up a meeting.") }
+        if config.paused { details.append("Queue paused.") }
+        if pending > 0 { details.append("\(pending) pending.") }
+        if retries > 0 { details.append("\(retries) awaiting retry.") }
+        if failures > 0 { details.append("\(failures) failed. Review Google Drive backups.") }
+        if !config.paused, !needsSignIn, !inFlight {
+            needsSignIn = (try? await account.identity()) != config.identity
+        }
+        if needsSignIn { details.append("Check the connected account in Google Drive backups.") }
+        let phase: BackgroundActivity.Phase
+        if inFlight { phase = .active }
+        else if config.paused { phase = .paused }
+        else if needsSignIn { phase = .blocked }
+        else if failures > 0 { phase = .failed }
+        else if retries > 0 { phase = .retrying }
+        else if pending > 0 { phase = .queued }
+        else { return BackgroundActivity(.idle, "No pending automatic backups.") }
+        return BackgroundActivity(phase, details.joined(separator: " "))
     }
 
     public func status() throws -> Status {
@@ -98,6 +148,7 @@ public actor GoogleDriveAutomaticBackup {
 
     public func setPaused(_ paused: Bool) throws {
         try update { $0.configuration?.paused = paused }
+        lastScan = nil
     }
 
     public func disable() throws {
@@ -113,13 +164,55 @@ public actor GoogleDriveAutomaticBackup {
         }
     }
 
+    /// Keep retry eligibility on the worker's short cadence. Even without
+    /// database writes, a regenerated artifact manifest can change a revision.
+    public func poll(
+        repository: TranscriptionRepository, now: Date = Date()
+    ) throws -> (scanned: Bool, hasWork: Bool) {
+        var state = try status()
+        guard let config = state.configuration, !config.paused else {
+            lastScan = nil
+            return (false, false)
+        }
+
+        // Sample before fetching so a concurrent write forces another scan.
+        let token = try repository.backupChangeToken()
+        let elapsed = lastScan.map { now.timeIntervalSince($0.date) } ?? 0
+        let scan = lastScan?.generation != config.generation || lastScan?.token != token
+            || elapsed < 0 || elapsed >= 60
+        if scan {
+            let candidates = try repository.fetchAutomaticDriveBackupCandidates()
+            let unmatched = Set(state.records.keys).subtracting(candidates.map(\.id))
+            let missing = try repository.missingTranscriptionIDs(unmatched)
+            let removed = missing.compactMap { state.records[$0] }
+            state = try reconcile(candidates, expected: config, removed: removed)
+            guard state.configuration == config else {
+                lastScan = nil
+                return (true, false)
+            }
+            lastScan = (config.generation, token, now)
+        }
+        let hasWork = state.records.values.contains {
+            $0.phase == .pending && ($0.retryAt ?? .distantPast) <= now
+        }
+        return (scan, hasWork)
+    }
+
+    /// Candidates alone cannot prove deletion. Only a Library poll can prune entries.
     public func discover(_ candidates: [Candidate]) throws {
+        _ = try reconcile(candidates, expected: nil)
+    }
+
+    private func reconcile(
+        _ candidates: [Candidate], expected: Configuration?, removed: [Entry] = []
+    ) throws -> Status {
         try update { state in
-            guard let config = state.configuration else { return }
-            // Receipts for meetings that no longer exist locally would otherwise
-            // accumulate forever. Unfinished work is removed by the worker.
-            let current = Set(candidates.map(\.id))
-            state.records = state.records.filter { $0.value.phase != .uploaded || current.contains($0.key) }
+            guard let config = state.configuration, expected == nil || expected == config else { return }
+            // Another process can update the queue during discovery. Remove only
+            // the exact entries whose absence was checked against the Library.
+            for entry in removed where state.records[entry.id] == entry {
+                state.records.removeValue(forKey: entry.id)
+            }
             for candidate in candidates {
                 let prior = state.records[candidate.id]
                 guard (prior != nil || candidate.changedAt >= config.enabledAt),
@@ -157,6 +250,8 @@ public actor GoogleDriveAutomaticBackup {
         // disconnected or different account holds the queue instead of
         // recording the same failure on each entry in turn.
         guard try await account.identity() == config.identity else { return false }
+        uploading = (config.generation, entry.candidate)
+        defer { uploading = nil }
         do {
             guard let current = try await source(entry.id) else {
                 try save(nil, replacing: entry, configuration: config)
@@ -205,18 +300,20 @@ public actor GoogleDriveAutomaticBackup {
         }
     }
 
-    private func update(_ change: (inout Status) -> Void) throws {
+    @discardableResult
+    private func update(_ change: (inout Status) -> Void) throws -> Status {
         let lock = try GoogleDriveFileLock(url: queueURL.appendingPathExtension("lock"), nonblocking: false)
         defer { lock.release() }
         var state = try readSettingAsideUndecodable()
+        let previous = state
+        change(&state)
+        guard state != previous else { return state }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let previous = try encoder.encode(state)
-        change(&state)
         let data = try encoder.encode(state)
-        guard data != previous else { return }
         try data.write(to: queueURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: queueURL.path)
+        return state
     }
 
     private func read() throws -> Status {

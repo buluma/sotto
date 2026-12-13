@@ -110,6 +110,7 @@ struct SettingsView: View {
     @State private var pendingMeetingAudioRetention: PendingMeetingAudioRetention?
     @State private var coherePolicyRelaunchInFlight = false
     @State private var showVoiceProfiles = false
+    @State private var showMeetingAudioCleanup = false
     /// Owned by this view rather than the app: the sheet is the only consumer,
     /// and it reloads from the store each time it opens.
     @State private var advancedTranscriptionExpanded = false
@@ -2258,21 +2259,22 @@ struct SettingsView: View {
 
                     Divider()
 
-                    resetActionRow(
-                        title: "Meeting audio",
-                        detail: viewModel.isMeetingRecordingActive
-                            ? "Stop the active meeting recording before clearing audio."
-                            : "Saved meeting audio only. Transcripts stay; audio detaches.",
-                        action: ResetDestructiveAction(
-                            buttonTitle: "Clear…",
-                            accessibilityLabel: "Clear meeting audio",
-                            confirmationTitle: "Clear Meeting Audio?",
-                            confirmationMessage: "This will delete all saved meeting audio, including interrupted recovery recordings, and detach audio from existing meeting transcripts. Meeting transcripts stay. Any meeting that hasn't been transcribed yet will lose its retry source permanently. This cannot be undone.",
-                            confirmButtonLabel: "Clear Audio",
-                            perform: viewModel.clearMeetingAudio
+                    HStack(spacing: DesignSystem.Spacing.md) {
+                        rowText(
+                            title: "Meeting audio",
+                            detail: viewModel.isMeetingRecordingActive
+                                ? "Stop the active meeting recording before clearing audio."
+                                : "Review saved audio before deleting it. Transcripts stay."
                         )
-                    )
-                    .disabled(viewModel.isMeetingRecordingActive)
+                        Spacer(minLength: DesignSystem.Spacing.md)
+                        Button("Review…") { showMeetingAudioCleanup = true }
+                            .sottoAction(.secondary)
+                            .accessibilityLabel("Review meeting audio cleanup")
+                            .disabled(viewModel.isMeetingRecordingActive || viewModel.isClearingMeetingAudio)
+                    }
+                    .sheet(isPresented: $showMeetingAudioCleanup) {
+                        MeetingAudioCleanupSheet(viewModel: viewModel)
+                    }
                 }
 
                 resetSection(

@@ -213,6 +213,108 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.path))
     }
 
+    func testCleanupPreviewMatchesOwnedFilesAndPreservesExcludedPaths() throws {
+        let folder = try makeTemporaryManagedMeetingFolder()
+        let root = folder.deletingLastPathComponent()
+        let repo = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let playback = folder.appendingPathComponent("meeting-playback.m4a")
+        let mic = folder.appendingPathComponent("microphone-raw.m4a")
+        let unrelated = folder.appendingPathComponent("personal.wav")
+        let album = root.appendingPathComponent("album")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
+        let song = album.appendingPathComponent("meeting.m4a")
+        for file in [playback, mic, unrelated, song] { try Data([1, 2, 3]).write(to: file) }
+        try repo.save(Transcription(fileName: "Standup", filePath: playback.path, status: .completed, sourceType: .meeting))
+        let skipped = Transcription(fileName: "Missing", filePath: root.appendingPathComponent("missing/a.m4a").path,
+                                    status: .completed, sourceType: .meeting)
+        try repo.save(skipped)
+
+        let preview = try TranscriptionAssetCleanup.previewMeetingAudio(under: root.path, repository: repo)
+        XCTAssertEqual(preview.meetings.map(\.title), ["Standup"])
+        XCTAssertEqual(preview.fileCount, 2)
+        XCTAssertEqual(preview.estimatedBytes, 6)
+        XCTAssertEqual(preview.excludedAudioCount, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: playback.path))
+        try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo, reviewed: preview)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: playback.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mic.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([1, 2, 3]))
+        XCTAssertEqual(try Data(contentsOf: song), Data([1, 2, 3]))
+        XCTAssertEqual(try repo.fetch(id: skipped.id)?.filePath, skipped.filePath)
+    }
+
+    func testReviewedCleanupRejectsNewLockAndChangedFilesBeforeRemoval() throws {
+        let folder = try makeTemporaryManagedMeetingFolder()
+        let root = folder.deletingLastPathComponent()
+        let repo = MockTranscriptionRepository()
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data([1]).write(to: audio)
+        repo.transcriptions = [Transcription(fileName: "Call", filePath: audio.path, status: .completed, sourceType: .meeting)]
+        let preview = try TranscriptionAssetCleanup.previewMeetingAudio(under: root.path, repository: repo)
+        let lock = MeetingRecordingLockFileStore.lockFileURL(for: folder)
+        try Data().write(to: lock)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: audio), Data([1]))
+        try FileManager.default.removeItem(at: lock)
+        let added = folder.appendingPathComponent("system-raw.m4a")
+        try Data([2]).write(to: added)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: added), Data([2]))
+        try FileManager.default.removeItem(at: added)
+        try Data([3]).write(to: audio, options: .atomic)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repo, reviewed: preview))
+        XCTAssertEqual(try Data(contentsOf: audio), Data([3]))
+        XCTAssertEqual(repo.transcriptions.first?.filePath, audio.path)
+    }
+
+    func testBulkCleanupRequiresSessionAndFileOwnership() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let album = root.appendingPathComponent("album", isDirectory: true)
+        let session = root.appendingPathComponent("legacy", isDirectory: true)
+        for folder in [album, session] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let unrelated = [album.appendingPathComponent("song.wav"), album.appendingPathComponent("meeting.m4a"),
+                         session.appendingPathComponent("personal.wav")]
+        let playback = session.appendingPathComponent("meeting.m4a")
+        let mic = session.appendingPathComponent("microphone.m4a")
+        for url in unrelated + [playback, mic] { try Data([1]).write(to: url) }
+        let repo = MockTranscriptionRepository()
+        let meeting = Transcription(fileName: "Legacy", filePath: playback.path, status: .completed, sourceType: .meeting)
+        repo.transcriptions = [meeting]
+        let lock = MeetingRecordingLockFileStore.lockFileURL(for: session)
+        try Data().write(to: lock)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: playback.path))
+        try FileManager.default.removeItem(at: lock)
+        XCTAssertEqual(try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: root.path, repository: repo), [meeting.id])
+        for url in unrelated { XCTAssertEqual(try Data(contentsOf: url), Data([1])) }
+        for url in [playback, mic] { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+    }
+
+    func testBulkCleanupClearsSessionsOwnedOnlyByRecordingMetadata() throws {
+        // Untranscribed sessions and rows already detached by a partial cleanup
+        // have no Library audio path or manifest, but recording metadata.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = root.appendingPathComponent("orphan", isDirectory: true)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: session.appendingPathComponent(MeetingRecordingMetadata.fileName))
+        let sources = ["microphone-raw.m4a", "system-raw.m4a"].map { session.appendingPathComponent($0) }
+        let personal = session.appendingPathComponent("personal.wav")
+        for url in sources + [personal] { try Data([1]).write(to: url) }
+
+        try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: MockTranscriptionRepository())
+
+        for url in sources { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+        XCTAssertEqual(try Data(contentsOf: personal), Data([1]))
+    }
+
     func testBulkMeetingAudioCleanupRefusesLockedFolderBeforeRemovingAudio() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -310,6 +412,64 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testBulkCleanupReportsUnreadableFolderAndFileMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data([1]).write(to: audio)
+        let repo = MockTranscriptionRepository()
+        repo.transcriptions = [Transcription(
+            fileName: "Meeting", filePath: audio.path, status: .completed, sourceType: .meeting)]
+        for directory in [root, folder] {
+            let manager = MissingMetadataFileManager()
+            manager.directory = directory
+            XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+                under: root.path, repository: repo, fileManager: manager))
+            XCTAssertEqual(repo.transcriptions.first?.filePath, audio.path)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+        }
+    }
+
+    func testSkippedAudioStaysAttachedWhileRemovedAliasIsCleared() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = sandbox.appendingPathComponent("recordings", isDirectory: true)
+        let alias = sandbox.appendingPathComponent("alias", isDirectory: true)
+        let folder = root.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data("audio".utf8).write(to: audio)
+        let database = try DatabaseManager()
+        let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+        let storedAudio = alias.appendingPathComponent("session", isDirectory: true)
+            .appendingPathComponent(audio.lastPathComponent)
+        let meeting = Transcription(
+            fileName: "session", filePath: storedAudio.path, status: .completed, sourceType: .meeting)
+        try repository.save(meeting)
+
+        let missing = Transcription(
+            fileName: "missing", filePath: folder.appendingPathComponent("missing.wav").path,
+            status: .completed, sourceType: .meeting)
+        try repository.save(missing)
+        let hidden = folder.appendingPathComponent(".surviving.wav")
+        try Data([1]).write(to: hidden)
+        let skipped = Transcription(
+            fileName: "skipped", filePath: hidden.path, status: .completed, sourceType: .meeting)
+        try repository.save(skipped)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repository, fileManager: .default
+        ))
+        XCTAssertNil(try XCTUnwrap(repository.fetch(id: missing.id)).filePath)
+        XCTAssertEqual(try repository.fetch(id: skipped.id)?.filePath, hidden.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hidden.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertNil(try XCTUnwrap(repository.fetch(id: meeting.id)).filePath)
     }
 
     func testSuccessfulBulkCleanupDetachesAudioStoredThroughFolderAlias() throws {
@@ -559,5 +719,20 @@ private final class ThrowingRemoveFileManager: FileManager {
         }
         try super.removeItem(at: url)
         removedURLs.append(url)
+    }
+}
+
+// Simulate an entry disappearing after enumeration but before its metadata read.
+private final class MissingMetadataFileManager: FileManager {
+    var directory: URL?
+
+    override func contentsOfDirectory(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        var entries = try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        if url.standardizedFileURL.path == directory?.standardizedFileURL.path {
+            entries.append(url.appendingPathComponent("vanished.wav"))
+        }
+        return entries
     }
 }

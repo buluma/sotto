@@ -5,6 +5,23 @@ import XCTest
 
 final class HistoryCommandTests: XCTestCase {
 
+    func testIntegrityReportsEmptyLibraryWithoutCreatingRecordingsRoot() throws {
+        let database = temporaryDatabaseURL()
+        let root = database.deletingPathExtension()
+        defer { try? FileManager.default.removeItem(at: database) }
+        _ = try DatabaseManager(path: database.path)
+        let command = try LibraryIntegritySubcommand.parse([
+            "--database", database.path, "--meeting-recordings-directory", root.path, "--json",
+        ])
+        let output = try captureStandardOutput { try command.run() }
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any])
+        XCTAssertEqual(result["meetingsChecked"] as? Int, 0)
+        XCTAssertEqual(result["protectedCount"] as? Int, 0)
+        XCTAssertEqual(result["detachedCount"] as? Int, 0)
+        XCTAssertEqual((result["findings"] as? [Any])?.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testDictationsListMarksCancelledRows() throws {
         let dbURL = temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: dbURL) }

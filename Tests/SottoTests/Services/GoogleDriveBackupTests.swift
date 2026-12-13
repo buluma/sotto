@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import XCTest
@@ -15,6 +16,57 @@ final class GoogleDriveBackupTests: XCTestCase {
     private var testIdentity: GoogleDriveIdentity {
         GoogleDriveIdentity(permissionID: "owner", email: "owner@example.test")
     }
+    func testActivityReadsArePrivateAndDoNotAdvanceQueueAcrossRestart() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.json")
+        let transport = DriveStubTransport()
+        let account = try connectedAccount(transport: transport)
+        let queue = GoogleDriveAutomaticBackup(queueURL: url, account: account)
+        let now = Date()
+        try await queue.enable(identity: testIdentity, destination: .init(id: "root", name: "Private"), now: now)
+        try await queue.discover([.init(id: UUID(), title: "Secret title", revision: "1", changedAt: now)])
+        let pending = await queue.activity()
+        XCTAssertEqual(pending.phase, .queued)
+        let attempted = try await queue.uploadNext(now: now) { _ in
+            let active = await queue.activity()
+            XCTAssertEqual(active.phase, .active)
+            XCTAssertFalse(active.detail.contains("pending"))
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertTrue(attempted)
+        let before = try Data(contentsOf: url)
+        let reopened = GoogleDriveAutomaticBackup(queueURL: url, account: account)
+        for _ in 0..<3 {
+            let activity = await reopened.activity()
+            XCTAssertEqual(activity.phase, .retrying)
+            XCTAssertFalse(activity.detail.contains("Secret"))
+            XCTAssertFalse(activity.detail.contains("Private"))
+            XCTAssertFalse(activity.detail.contains("@"))
+        }
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        let requests = await transport.requestCount
+        XCTAssertEqual(requests, 0)
+        try await reopened.setPaused(true)
+        let paused = await reopened.activity()
+        XCTAssertEqual(paused.phase, .paused)
+        try await reopened.disable()
+        let disabled = await reopened.activity()
+        XCTAssertEqual(disabled.phase, .off)
+    }
+
+    func testActivityDoesNotRepairCorruptQueue() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.json")
+        let bytes = Data("private invalid contents".utf8)
+        try bytes.write(to: url)
+        let activity = await GoogleDriveAutomaticBackup(queueURL: url).activity()
+        XCTAssertEqual(activity.phase, .failed)
+        XCTAssertFalse(activity.detail.contains("private"))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
     func testQueueSurvivesRestartAndCoalescesChangesWhilePaused() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -44,6 +96,87 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertEqual(state.entries.first?.candidate.revision, "two")
         XCTAssertEqual(state.entries.first?.candidate.title, "Renamed")
         XCTAssertEqual(state.entries.first?.phase, .pending)
+    }
+
+    func testIdlePollSkipsScansButReconcilesManifestOnlyChangesAndRestart() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let row = meeting(folder: root)
+        try repository.save(row)
+        let url = root.appendingPathComponent("queue.json")
+        let queue = GoogleDriveAutomaticBackup(queueURL: url)
+        let start = Date()
+        try await queue.enable(identity: testIdentity, destination: .init(id: "folder", name: "Meetings"),
+                               now: start.addingTimeInterval(-60))
+        let initial = try await queue.poll(repository: repository, now: start)
+        XCTAssertTrue(initial.scanned)
+        let original = try await queue.status().entries.first?.candidate.revision
+        let marker = Date(timeIntervalSince1970: 100)
+        try FileManager.default.setAttributes([.modificationDate: marker], ofItemAtPath: url.path)
+        var scans = 0
+        for tick in 1...4 {
+            let result = try await queue.poll(repository: repository, now: start.addingTimeInterval(Double(tick * 15)))
+            if result.scanned { scans += 1 }
+            XCTAssertTrue(result.hasWork, "Pending uploads must run even when discovery is skipped")
+        }
+        XCTAssertEqual(scans, 1)
+        XCTAssertEqual(try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, marker)
+
+        let manifest = root.appendingPathComponent(MeetingArtifactStore.manifestFileName)
+        try Data("manifest only".utf8).write(to: manifest)
+        let periodic = try await queue.poll(repository: repository, now: start.addingTimeInterval(120))
+        XCTAssertTrue(periodic.scanned)
+        let changed = try await queue.status().entries.first?.candidate.revision
+        XCTAssertNotEqual(changed, original)
+        let reopened = GoogleDriveAutomaticBackup(queueURL: url)
+        let restarted = try await reopened.poll(repository: repository, now: start.addingTimeInterval(121))
+        XCTAssertTrue(restarted.scanned)
+        let restored = try await reopened.status()
+        XCTAssertEqual(restored.entries.map(\.candidate.revision), [try XCTUnwrap(changed)])
+    }
+
+    func testPollReconcilesOnResumeAndDetectsLocalAndExternalWrites() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("library.db").path
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager(path: path).dbQueue)
+        let other = try TranscriptionRepository(dbQueue: DatabaseManager(path: path).dbQueue)
+        let queue = GoogleDriveAutomaticBackup(queueURL: root.appendingPathComponent("queue.json"))
+        let start = Date()
+        try await queue.enable(identity: testIdentity, destination: .init(id: "folder", name: "Meetings"),
+                               now: start.addingTimeInterval(-60))
+        let empty = try await queue.poll(repository: repository, now: start)
+        XCTAssertFalse(empty.hasWork)
+        try repository.save(meeting(folder: root))
+        let local = try await queue.poll(repository: repository, now: start.addingTimeInterval(5))
+        XCTAssertTrue(local.scanned)
+        XCTAssertTrue(local.hasWork)
+        try other.save(meeting(folder: root))
+        let external = try await queue.poll(repository: repository, now: start.addingTimeInterval(10))
+        XCTAssertTrue(external.scanned)
+        try await queue.setPaused(true)
+        try other.save(meeting(folder: root))
+        let paused = try await queue.poll(repository: repository, now: start.addingTimeInterval(90))
+        XCTAssertFalse(paused.scanned)
+        XCTAssertFalse(paused.hasWork)
+        let held = try await queue.status()
+        XCTAssertEqual(held.entries.count, 2)
+        try await queue.setPaused(false)
+        let resumed = try await queue.poll(repository: repository, now: start.addingTimeInterval(91))
+        XCTAssertTrue(resumed.scanned)
+        XCTAssertTrue(resumed.hasWork)
+        let after = try await queue.status()
+        XCTAssertEqual(after.entries.count, 3)
+
+        // A pause and resume between polls can hide a manifest-only change.
+        try await queue.setPaused(true)
+        try Data("changed".utf8).write(to: root.appendingPathComponent(MeetingArtifactStore.manifestFileName))
+        try await queue.setPaused(false)
+        let quickResume = try await queue.poll(repository: repository, now: start.addingTimeInterval(92))
+        XCTAssertTrue(quickResume.scanned)
+        let edited = try await queue.status()
+        XCTAssertNotEqual(Set(edited.entries.map(\.candidate.revision)), Set(after.entries.map(\.candidate.revision)))
     }
 
     func testAutomaticBackupDiscoveryFindsFinalizedMeetingsAndArtifactOnlyEdits() throws {
@@ -99,6 +232,8 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertTrue(retried)
         let uploaded = try await reopened.status()
         XCTAssertEqual(uploaded.entries.first?.phase, .uploaded)
+        let idle = await reopened.activity()
+        XCTAssertEqual(idle.phase, .idle)
 
         var edited = row
         edited.userNotes = "Changed after backup"
@@ -123,6 +258,8 @@ final class GoogleDriveBackupTests: XCTestCase {
         let other = GoogleDriveIdentity(permissionID: "other", email: "other@example.test")
         try await queue.enable(identity: other, destination: .init(id: "root", name: "My Drive"), now: now)
         try await queue.discover([.init(id: UUID(), title: "Meeting", revision: "one", changedAt: now)])
+        let blocked = await queue.activity()
+        XCTAssertEqual(blocked.phase, .blocked)
         let attempted = try await queue.uploadNext(now: now) { _ in
             XCTFail("Account mismatch must not read the source")
             return nil
@@ -200,6 +337,8 @@ final class GoogleDriveBackupTests: XCTestCase {
                 now = try XCTUnwrap(entry.retryAt)
             } else {
                 XCTAssertEqual(entry.phase, .failed)
+                let failed = await queue.activity()
+                XCTAssertEqual(failed.phase, .failed)
             }
         }
     }
@@ -220,6 +359,9 @@ final class GoogleDriveBackupTests: XCTestCase {
         try await queue.discover([.init(id: row.id, title: row.fileName, revision: "one", changedAt: now)])
         let attempted = try await queue.uploadNext(now: now) { _ in
             try await queue.setPaused(true)
+            let finishing = await queue.activity()
+            XCTAssertEqual(finishing.phase, .active)
+            XCTAssertTrue(finishing.detail.contains("paused"))
             return rowSource
         }
         XCTAssertTrue(attempted)
@@ -235,9 +377,13 @@ final class GoogleDriveBackupTests: XCTestCase {
         let account = try connectedAccount(transport: transport)
         let queue = GoogleDriveAutomaticBackup(queueURL: root.appendingPathComponent("queue.json"), account: account)
         let now = Date()
-        let id = UUID()
-        try await queue.enable(identity: testIdentity, destination: .init(id: "root", name: "My Drive"), now: now)
-        try await queue.discover([.init(id: id, title: "Meeting", revision: "one", changedAt: now)])
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let row = meeting(folder: root)
+        try repository.save(row)
+        let id = row.id
+        try await queue.enable(
+            identity: testIdentity, destination: .init(id: "root", name: "My Drive"), now: now.addingTimeInterval(-1))
+        _ = try await queue.poll(repository: repository, now: now)
         _ = try await queue.uploadNext(now: now) { _ in throw URLError(.notConnectedToInternet) }
         let waitingStatus = try await queue.status()
         let waiting = try XCTUnwrap(waitingStatus.entries.first)
@@ -247,6 +393,12 @@ final class GoogleDriveBackupTests: XCTestCase {
         let retried = try XCTUnwrap(retriedStatus.entries.first)
         XCTAssertEqual(retried.attempts, waiting.attempts)
         XCTAssertEqual(retried.retryAt, waiting.retryAt)
+
+        let early = try await queue.poll(repository: repository, now: now)
+        XCTAssertFalse(early.hasWork)
+        let due = try await queue.poll(repository: repository, now: XCTUnwrap(waiting.retryAt))
+        XCTAssertFalse(due.scanned)
+        XCTAssertTrue(due.hasWork)
     }
 
     func testDiscoveryPrunesUploadedEntriesForRemovedMeetings() async throws {
@@ -271,9 +423,92 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertTrue(attempted)
         let uploaded = try await queue.status()
         XCTAssertEqual(uploaded.records[row.id]?.phase, .uploaded)
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        var pending = meeting(folder: root)
+        pending.id = pendingID
+        pending.status = .processing
+        try repository.save(pending)
+        try repository.save(row)
+        try repository.updateStatus(id: row.id, status: .processing)
+        let requests = await transport.requestCount
         try await queue.discover([])
+        _ = try await queue.poll(repository: repository, now: now)
+        let processing = try await queue.status()
+        XCTAssertEqual(processing.records, uploaded.records)
+
+        XCTAssertTrue(try repository.delete(id: row.id))
+        _ = try await queue.poll(repository: repository, now: now.addingTimeInterval(15))
         let status = try await queue.status()
         XCTAssertEqual(status.entries.map(\.id), [pendingID])
+        let after = await transport.requestCount
+        XCTAssertEqual(after, requests, "Local cleanup must leave the remote backup untouched")
+    }
+
+    func testDeletionPrunesPendingUploadWithoutRetry() async throws {
+        try await assertDeletionPrunes(.pending)
+    }
+
+    func testDeletionPrunesFailedUploadWithoutRetry() async throws {
+        try await assertDeletionPrunes(.failed)
+    }
+
+    func testDeletionPrunesSignInRequiredUploadWithoutReconnect() async throws {
+        try await assertDeletionPrunes(.signInRequired)
+    }
+
+    private func assertDeletionPrunes(_ phase: GoogleDriveAutomaticBackup.Entry.Phase) async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let row = meeting(folder: root)
+        try repository.save(row)
+        let url = root.appendingPathComponent("queue.json")
+        let transport = DriveStubTransport()
+        let queue = try GoogleDriveAutomaticBackup(queueURL: url, account: connectedAccount(transport: transport))
+        let now = Date()
+        try await queue.enable(
+            identity: testIdentity, destination: .init(id: "root", name: "My Drive"),
+            now: now.addingTimeInterval(-60))
+        _ = try await queue.poll(repository: repository, now: now)
+        if phase != .pending {
+            _ = try await queue.uploadNext(now: now) { _ in
+                throw GoogleDriveError.http(phase == .failed ? 400 : 401)
+            }
+        }
+        let before = try await queue.status()
+        XCTAssertEqual(before.records[row.id]?.phase, phase)
+        try repository.updateStatus(id: row.id, status: .processing)
+        _ = try await queue.poll(repository: repository, now: now.addingTimeInterval(15))
+        let processing = try await queue.status()
+        XCTAssertEqual(processing.records, before.records)
+
+        XCTAssertTrue(try repository.delete(id: row.id))
+        let result = try await queue.poll(repository: repository, now: now.addingTimeInterval(30))
+        XCTAssertFalse(result.hasWork)
+        let reopened = try await GoogleDriveAutomaticBackup(queueURL: url).status()
+        XCTAssertTrue(reopened.records.isEmpty, "Deleted meeting persisted in phase \(phase)")
+    }
+
+    func testResumePrunesBulkDeletionAcrossLookupBatches() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        var retained = meeting(folder: root)
+        retained.status = .processing
+        try repository.save(retained)
+        let queue = GoogleDriveAutomaticBackup(queueURL: root.appendingPathComponent("queue.json"))
+        let now = Date()
+        try await queue.enable(identity: testIdentity, destination: .init(id: "root", name: "My Drive"), now: now)
+        let ids = (0..<1000).map { _ in UUID() } + [retained.id]
+        try await queue.discover(ids.map { .init(id: $0, title: "Meeting", revision: "one", changedAt: now) })
+        try await queue.setPaused(true)
+        let paused = try await queue.poll(repository: repository, now: now)
+        XCTAssertFalse(paused.scanned)
+        try await queue.setPaused(false)
+        _ = try await queue.poll(repository: repository, now: now)
+        let state = try await queue.status()
+        XCTAssertEqual(state.entries.count, 1)
+        XCTAssertNotNil(state.records[retained.id])
     }
 
     func testAutomaticBackupDiscoveryIgnoresBlankArtifactFolderPath() throws {
@@ -827,6 +1062,137 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
     }
 
+    func testRestoreRoundTripWithAndWithoutAudioAndRepeatImport() async throws {
+        for audio in [true, false] {
+            let root = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            var row = meeting(folder: root)
+            var playback = Data(repeating: 37, count: 4 * 1024 * 1024)
+            playback.append(81)
+            if audio {
+                let url = root.appendingPathComponent("meeting-playback.m4a")
+                try playback.write(to: url)
+                row.filePath = url.path
+            }
+            let preparer = MeetingDriveBackupPreparer()
+            let result = PromptResult(transcriptionId: row.id, promptName: "Summary",
+                promptContent: "Summarize", content: "Saved output")
+            let snapshots = try await preparer.prepare([
+                MeetingDriveBackupSource(projection: source(row).projection, promptResults: [result])
+            ])
+            let transport = DriveStubTransport()
+            try await transport.serve(snapshots[0])
+            await preparer.cleanup(snapshots)
+            let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+            let database = try DatabaseManager()
+            let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+            let results = PromptResultRepository(dbQueue: database.dbQueue)
+            let target = root.appendingPathComponent("library")
+            let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+            XCTAssertFalse(preview.legacy)
+            XCTAssertEqual(preview.title, row.fileName)
+            XCTAssertEqual(preview.files.contains("meeting-playback.m4a"), audio)
+            XCTAssertEqual(try repository.count(), 0)
+            try await service.restore(preview, repository: repository, root: target)
+            let saved = try XCTUnwrap(repository.fetch(id: row.id))
+            XCTAssertEqual(try results.fetchAll(transcriptionId: row.id).first?.content, result.content)
+            XCTAssertEqual(saved.cleanTranscript, row.cleanTranscript)
+            XCTAssertEqual(saved.userNotes, row.userNotes)
+            XCTAssertEqual(saved.filePath != nil, audio)
+            let folder = try XCTUnwrap(saved.meetingArtifactFolderPath)
+            XCTAssertTrue(folder.hasPrefix(target.path + "/"))
+            if let path = saved.filePath {
+                XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), playback)
+            }
+            do {
+                try await service.restore(preview, repository: repository, root: target)
+                XCTFail("Duplicate restore succeeded")
+            } catch GoogleDriveError.message(let message) {
+                XCTAssertTrue(message.contains("already"))
+            }
+            XCTAssertEqual(try repository.count(), 1)
+            XCTAssertEqual(try repository.fetch(id: row.id)?.meetingArtifactFolderPath, folder)
+        }
+    }
+
+    func testRestoreRollsBackWhenPromptIDAlreadyExists() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try DatabaseManager()
+        let repo = TranscriptionRepository(dbQueue: database.dbQueue)
+        let prompts = PromptResultRepository(dbQueue: database.dbQueue)
+        let existing = meeting(folder: root)
+        try repo.save(existing)
+        let original = PromptResult(transcriptionId: existing.id, promptName: "Summary",
+            promptContent: "Summarize", content: "Original")
+        try prompts.save(original)
+        let row = meeting(folder: root)
+        var conflict = original
+        conflict.transcriptionId = row.id
+        conflict.content = "Replacement"
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([
+            MeetingDriveBackupSource(projection: source(row).projection, promptResults: [conflict])
+        ])
+        let transport = DriveStubTransport()
+        try await transport.serve(snapshots[0])
+        await preparer.cleanup(snapshots)
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        let target = root.appendingPathComponent("library")
+        do {
+            try await service.restore(preview, repository: repo, root: target)
+            XCTFail("Conflicting result was accepted")
+        } catch {
+            XCTAssertNil(try repo.fetch(id: row.id))
+            XCTAssertEqual(try prompts.fetchAll(transcriptionId: existing.id).first?.content, "Original")
+            let visible = try FileManager.default.contentsOfDirectory(atPath: target.path).filter { !$0.hasPrefix(".") }
+            XCTAssertTrue(visible.isEmpty)
+        }
+    }
+
+    func testIncompleteAndInterruptedRestoreNeverPublishes() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let row = meeting(folder: root)
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([source(row)])
+        let transport = DriveStubTransport()
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let target = root.appendingPathComponent("library")
+        try await transport.serve(snapshots[0], legacy: true)
+        let older = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        XCTAssertTrue(older.legacy)
+        try await transport.serve(snapshots[0], excluding: "transcript.json")
+        do {
+            _ = try await service.previewRestore(folder: "backup", identity: testIdentity)
+            XCTFail("Incomplete backup accepted")
+        } catch is GoogleDriveError {}
+        try await transport.serve(snapshots[0])
+        await transport.changeTranscript()
+        do {
+            _ = try await service.previewRestore(folder: "backup", identity: testIdentity)
+            XCTFail("A mixed revision was accepted")
+        } catch is GoogleDriveError {}
+        try await transport.serve(snapshots[0])
+        let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        for interrupt in [true, false] {
+            await transport.breakDownload(interrupt: interrupt)
+            do {
+                try await service.restore(preview, repository: repository, root: target)
+                XCTFail("Invalid download accepted")
+            } catch {
+                XCTAssertTrue(interrupt ? error is CancellationError : error is GoogleDriveError)
+            }
+            XCTAssertNil(try repository.fetch(id: row.id))
+        }
+        try await transport.serve(snapshots[0])
+        try await service.restore(preview, repository: repository, root: target)
+        XCTAssertEqual(try repository.count(), 1)
+        await preparer.cleanup(snapshots)
+    }
+
     private func temporaryFolder() throws -> URL {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(
             "DriveTests-\(UUID())")
@@ -892,6 +1258,24 @@ private actor DriveStubTransport: GoogleDriveTransport {
     var createdFolders = 0
     var finishedUploads: [Data] = []
     var probes = 0
+    private var remote: [String: Data] = [:]
+    private var interruptDownload: Bool?
+    func serve(_ snapshot: MeetingDriveBackupSnapshot, excluding: String? = nil, legacy: Bool = false) throws {
+        interruptDownload = nil
+        remote = [:]
+        for file in snapshot.files where file.relativePath != excluding && !file.relativePath.contains("/") {
+            remote[file.relativePath] = try Data(contentsOf: file.url)
+        }
+        if legacy {
+            var manifest = try XCTUnwrap(JSONSerialization.jsonObject(
+                with: XCTUnwrap(remote["manifest.json"])) as? [String: Any])
+            manifest["driveSHA256"] = nil
+            remote["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        }
+    }
+    func changeTranscript() { remote["transcript.json"]?.append(32) }
+    func breakDownload(interrupt: Bool) { interruptDownload = interrupt }
+
     var requestCount = 0
     var rootLookups = 0
     var rootCreateHadParents: [Bool] = []
@@ -934,6 +1318,30 @@ private actor DriveStubTransport: GoogleDriveTransport {
         requestCount += 1
         if isOffline { throw URLError(.notConnectedToInternet) }
         let url = try XCTUnwrap(request.url)
+        if !remote.isEmpty {
+            let names = remote.keys.sorted()
+            if url.path.hasSuffix("/files") {
+                let items: [[String: String]] = names.enumerated().map { index, name in
+                    let bytes = remote[name]!
+                    return ["id": "file\(index)", "name": name, "size": String(bytes.count),
+                        "sha256Checksum": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()]
+                }
+                return try json(["files": items])
+            }
+            let index = try XCTUnwrap(Int(url.lastPathComponent.dropFirst(4)))
+            let name = names[index]
+            var bytes = try XCTUnwrap(remote[name])
+            if name == "transcript.json", let interruptDownload {
+                if interruptDownload { throw CancellationError() }
+                bytes[0] ^= 1
+            }
+            let header = try XCTUnwrap(request.value(forHTTPHeaderField: "Range"))
+            let range = header.dropFirst(6).split(separator: "-").compactMap { Int($0) }
+            guard header.hasPrefix("bytes="), range.count == 2, range[0] <= range[1],
+                range[1] < bytes.count, range[1] - range[0] < 4 * 1024 * 1024
+            else { throw GoogleDriveError.http(416) }
+            return .init(data: bytes.subdata(in: range[0]..<(range[1] + 1)), status: 206)
+        }
         if url.path == "/token" {
             if let tokenStatus { return .init(data: Data(), status: tokenStatus) }
             return try json([
@@ -1051,6 +1459,13 @@ private actor DriveStubTransport: GoogleDriveTransport {
 }
 
 private actor DriveViewModelService: GoogleDriveBackingUp {
+    func previewRestore(folder: String, identity: GoogleDriveIdentity) async throws -> DriveRestorePreview {
+        throw GoogleDriveError.http(404)
+    }
+    func restore(_ preview: DriveRestorePreview, repository: TranscriptionRepositoryProtocol, root: URL) async throws {
+        throw GoogleDriveError.http(404)
+    }
+
     var failOnce: UUID?
     let blockUploads: Bool
     var calls: [UUID] = []

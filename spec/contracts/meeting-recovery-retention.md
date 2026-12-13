@@ -15,6 +15,10 @@ Meeting recording folders contain user data while capture, mixing, transcription
 - `MeetingAudioRetentionSweeper`: detaches completed meeting audio after the configured retention window.
 - `history clear-meeting-audio`: refuses clear-all when any readable lock session is still present. Clearing the app recording directory, including through a path alias, requires the app database. Debug/test callers using an alternate database must explicitly pass a separate `--meeting-recordings-directory`. The command validates the pairing before opening the database or creating directories.
 
+Settings and CLI bulk cleanup require a Library meeting audio path, a Sotto artifact manifest or Sotto recording metadata in each session folder. Only registered playback filenames, current and legacy meeting tracks, and the compatible source-capture.wav file are eligible. Other audio in a shared root stays untouched. Lock checks still precede removal.
+
+Settings **Review…** scans without mutating files or Library rows. It lists affected session titles (folder names when unregistered), eligible file counts and estimated logical bytes. It counts unrelated visible audio separately. Any session lock blocks the whole action. Cancel discards the review. Confirmation rebuilds the same plan under the media mutation lease and refuses a stale review before removal. Each removal rechecks its lock, file identity, size and modification time. Only paths actually removed are detached by reviewed cleanup. The CLI does not require an interactive preview.
+
 ## Consumers
 
 - Launch/settings recovery UI.
@@ -105,6 +109,10 @@ When recovery reconciles a persisted capture report against surviving media, it 
 After writer finalization, Stop inspects every settled source in microphone, then system order. Usable decoded frames, including silence, remain valid audio. Only an absent, zero-byte, or decoded zero-frame source with confirmed zero written frames is empty. Missing size attributes, audio-open failures, and any absence or emptiness contradicting writer evidence fail Stop recoverably. An uncertain source preserves the entire folder and `recording.lock`, including its healthy sibling; it is never silently omitted from successful output.
 
 Inspection failure finishes the live session, releases its speech-engine lease, and clears recording state before returning a storage error, allowing another recording to start. The retained marker does not guarantee immediate same-process recovery. Pending writers remain excluded from inspection and retain their existing ownership protection; genuinely empty sessions are deleted only when no writer finalization remains pending.
+
+## Bulk cleanup reconciliation
+
+Unreviewed bulk cleanup (the CLI) clears Library audio paths only for removed or confirmed missing files after enumeration. It reports skipped surviving audio and unreadable metadata as incomplete cleanup. A cleanup reviewed in Settings detaches only the files it removed. On a thrown removal error, either path reconciles only confirmed removals from this attempt.
 
 ## Retention Rule
 
