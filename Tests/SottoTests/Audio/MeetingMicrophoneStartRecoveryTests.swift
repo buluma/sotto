@@ -7,10 +7,11 @@ import XCTest
 final class MeetingMicrophoneStartRecoveryTests: XCTestCase {
     func testFailedMicrophoneStartRetriesAndJoinsLiveSession() async throws {
         let microphone = ScriptedMicrophone([.fail(.audioEngineStartFailed("-10868")), .succeed])
-        let service = makeService(microphone: microphone)
+        let system = ContainmentSystemAudio(holdStart: true)
+        let service = makeService(microphone: microphone, systemAudio: system)
         let events = RecoveryEvents()
 
-        let report = try await containmentBeforeDeadline { try await service.start { events.append($0) } }
+        let report = try await startAfterMicrophoneFails(service, system: system, events: events)
 
         XCTAssertEqual(report.microphoneState, .unavailable)
         XCTAssertEqual(report.systemState, .ready)
@@ -191,12 +192,15 @@ final class MeetingMicrophoneStartRecoveryTests: XCTestCase {
         let events = RecoveryEvents()
 
         _ = try await containmentBeforeDeadline { try await service.start { events.append($0) } }
-        try await waitUntil { microphone.startCount == 2 }
+        // startCount rises before the retry parks; stopping earlier would
+        // test an ordinary stop, not a start that succeeds after Stop.
+        try await waitUntil { microphone.isHoldingStart }
         try await containmentBeforeDeadline { await service.stop() }
-        let stopsBeforeRelease = microphone.stopCount
 
         microphone.releaseHeldStart()
-        try await waitUntil { microphone.stopCount > stopsBeforeRelease }
+        // A stop count alone can rise from Stop's own cleanup; wait for the
+        // late start itself to finish and be stopped again.
+        try await waitUntil { microphone.heldStartCompleted && !microphone.isRunning }
         XCTAssertFalse(microphone.isRunning)
         XCTAssertEqual(events.microphoneReports, 0)
         try await waitUntilAsync { await !service.isMicrophoneLeaseHeld }
@@ -225,9 +229,10 @@ final class MeetingMicrophoneStartRecoveryTests: XCTestCase {
 
     func testPermissionDenialIsNotRetried() async throws {
         let microphone = ScriptedMicrophone([.fail(.microphonePermissionDenied), .succeed])
-        let service = makeService(microphone: microphone)
+        let system = ContainmentSystemAudio(holdStart: true)
+        let service = makeService(microphone: microphone, systemAudio: system)
 
-        let report = try await containmentBeforeDeadline { try await service.start() }
+        let report = try await startAfterMicrophoneFails(service, system: system, events: RecoveryEvents())
         try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertEqual(report.microphoneState, .unavailable)
@@ -295,16 +300,36 @@ final class MeetingMicrophoneStartRecoveryTests: XCTestCase {
 
     private func makeService(
         microphone: ScriptedMicrophone,
+        systemAudio: ContainmentSystemAudio? = nil,
         schedule: MeetingAudioCaptureService.MicrophoneRecoverySchedule? = nil,
         routeChanges: RouteChangeSource = RouteChangeSource()
     ) -> MeetingAudioCaptureService {
         MeetingAudioCaptureService(
             microphoneCapture: microphone,
-            systemAudioCaptureFactory: { ContainmentSystemAudio() },
+            systemAudioCaptureFactory: { systemAudio ?? ContainmentSystemAudio() },
             microphoneRecoverySchedule: schedule ?? self.schedule(),
             microphoneRouteChanges: { routeChanges.stream() },
             startupTimeout: .milliseconds(150)
         )
+    }
+
+    /// `start()` returns as soon as any source delivers audio, so a report
+    /// snapshot only shows the microphone failure if it landed first. Holding
+    /// system audio until the failure is recorded removes that scheduling
+    /// race, which a loaded CI runner loses.
+    private func startAfterMicrophoneFails(
+        _ service: MeetingAudioCaptureService, system: ContainmentSystemAudio, events: RecoveryEvents
+    ) async throws -> MeetingAudioCaptureStartReport {
+        let start = Task { try await service.start { events.append($0) } }
+        do {
+            try await waitUntil { events.lastMicrophoneStartupState == .unavailable }
+        } catch {
+            system.releaseStart()
+            start.cancel()
+            throw error
+        }
+        system.releaseStart()
+        return try await containmentBeforeDeadline { try await start.value }
     }
 
     private func waitUntil(_ predicate: @escaping @Sendable () -> Bool) async throws {
@@ -341,6 +366,7 @@ private final class ScriptedMicrophone: MeetingMicrophoneCapturing, @unchecked S
     private var running = false
     private var heldStart: CheckedContinuation<Void, Never>?
     private var holdReleased = false
+    private var holdCompleted = false
 
     init(_ steps: [Step]) {
         self.steps = steps
@@ -354,6 +380,8 @@ private final class ScriptedMicrophone: MeetingMicrophoneCapturing, @unchecked S
     var startInstants: [ContinuousClock.Instant] { lock.withLock { startTimes } }
     var stopCount: Int { lock.withLock { stops } }
     var isRunning: Bool { lock.withLock { running } }
+    var isHoldingStart: Bool { lock.withLock { heldStart != nil } }
+    var heldStartCompleted: Bool { lock.withLock { holdCompleted } }
 
     func emitBuffer() {
         let callback = lock.withLock { handler }
@@ -398,6 +426,10 @@ private final class ScriptedMicrophone: MeetingMicrophoneCapturing, @unchecked S
                     return false
                 }
                 if released { continuation.resume() }
+            }
+            lock.withLock {
+                running = true
+                holdCompleted = true
             }
         case .succeed:
             break
