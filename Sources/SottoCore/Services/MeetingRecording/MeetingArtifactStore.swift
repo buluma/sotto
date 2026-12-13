@@ -461,6 +461,15 @@ public final class MeetingArtifactStore: MeetingArtifactStoring, @unchecked Send
         return snapshot
     }
 
+    static func manifestMeetingID(_ data: Data) -> UUID? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let manifest = try? decoder.decode(MeetingArtifactManifest.self, from: data),
+            manifest.schema == schema, manifest.schemaVersion == schemaVersion
+        else { return nil }
+        return manifest.meeting.id
+    }
+
     public static func sessionFolderURL(for transcription: Transcription) -> URL? {
         guard transcription.sourceType == .meeting else {
             return nil
