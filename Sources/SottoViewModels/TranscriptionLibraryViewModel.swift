@@ -231,6 +231,13 @@ public final class TranscriptionLibraryViewModel {
         self.scope = scope
     }
 
+    func restoreMeeting(_ preview: DriveRestorePreview, using service: any GoogleDriveBackingUp) async throws {
+        guard let transcriptionRepo else { throw GoogleDriveError.message("The Library is unavailable.") }
+        try await service.restore(preview, repository: transcriptionRepo,
+            root: URL(fileURLWithPath: AppPaths.meetingRecordingsDir, isDirectory: true))
+        await loadTranscriptions().value
+    }
+
     public func configure(
         transcriptionRepo: TranscriptionRepositoryProtocol,
         meetingTypeRepository: (any MeetingTypeRepositoryProtocol)? = nil,

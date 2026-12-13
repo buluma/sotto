@@ -338,7 +338,7 @@ struct TranscriptionLibraryView: View {
     private var presentationContent: some View {
         secondaryAlertsContent
             .sheet(isPresented: $showsAutomaticDriveBackup) {
-                GoogleDriveBackupSheet()
+                GoogleDriveBackupSheet(library: viewModel)
             }
             .sheet(item: $driveBackupSelection) { selection in
                 if let provider = viewModel.driveBackupSourcesProvider {

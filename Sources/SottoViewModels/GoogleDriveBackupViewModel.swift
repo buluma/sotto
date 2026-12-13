@@ -129,6 +129,25 @@ public final class GoogleDriveBackupViewModel {
         }
     }
 
+    public private(set) var restorePreview: DriveRestorePreview?
+
+    public func previewRestore() {
+        run {
+            self.statusMessage = nil
+            self.restorePreview = try await self.service.previewRestore(
+                folder: self.destination.id, identity: self.requireIdentity())
+        }
+    }
+
+    public func restore(into library: TranscriptionLibraryViewModel) {
+        guard let preview = restorePreview, preview.folder == destination.id, preview.identity == identity else { return }
+        run {
+            self.statusMessage = nil
+            try await library.restoreMeeting(preview, using: self.service)
+            self.statusMessage = "Restored to the Library."
+        }
+    }
+
     public func upload() {
         guard let identity, !snapshots.isEmpty else { return }
         run {
@@ -175,6 +194,7 @@ public final class GoogleDriveBackupViewModel {
     private func run(_ body: @escaping @MainActor () async throws -> Void) {
         guard !isBusy, !closed else { return }
         isBusy = true
+        restorePreview = nil
         errorMessage = nil
         keychainAccessBlocked = false
         operation = Task {
