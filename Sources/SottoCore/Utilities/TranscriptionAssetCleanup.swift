@@ -350,7 +350,10 @@ public enum TranscriptionAssetCleanup {
             let storedNames = Set((filesByFolder[folder.path] ?? []).map(\.lastPathComponent))
             // Settings and CLI supply Library paths. The file-only helper also
             // supports legacy sessions identified by their canonical playback.
+            // Recording metadata covers untranscribed sessions and rows whose
+            // playback was already detached by a partial cleanup.
             guard !storedNames.isEmpty || hasMeetingArtifactManifest(in: folderURL)
+                || fileManager.fileExists(atPath: MeetingRecordingMetadataStore.metadataURL(for: folderURL).path)
                 || (storedPaths == nil && MeetingArtifactAudioFileNames.resolvePlaybackURL(
                     in: folderURL, fileManager: fileManager).exists)
             else { continue }
