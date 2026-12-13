@@ -52,6 +52,7 @@ public struct MeetingAudioReference: Decodable, FetchableRecord, Sendable, Equat
 }
 
 public protocol TranscriptionRepositoryProtocol: Sendable {
+    func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws
     func meetingAudioReferences() throws -> [MeetingAudioReference]
     func save(_ transcription: Transcription) throws
     func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot
@@ -102,6 +103,10 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
 }
 
 extension TranscriptionRepositoryProtocol {
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        throw GoogleDriveError.message("This Library does not support meeting restore.")
+    }
+
     public func storedMeetingAudioPaths() throws -> [String] {
         try meetingAudioReferences().map(\.filePath)
     }
@@ -336,6 +341,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
             try KnowledgeLayerMutationService.replaceSegmentsAndInvalidateCard(
                 segments, transcriptionId: current.id, in: db)
             return current
+        }
+    }
+
+    public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
+        try dbQueue.write { db in
+            // An import racing another writer must never upsert either meeting or prompt results.
+            try meeting.insert(db)
+            for result in results { try result.insert(db) }
         }
     }
 
@@ -653,6 +666,46 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
                 .order(Transcription.Columns.createdAt.desc)
                 .fetchAll(db)
         }
+    }
+
+    /// Only identifiers and states cross the database boundary. A queued retry may
+    /// still have a persisted error until the worker claims the row.
+    public func transcriptionActivity(
+        meetingQueue: Set<UUID>, fileActive: Bool, fileRetryAvailable: Bool
+    ) throws -> BackgroundActivity {
+        struct State: Decodable, FetchableRecord {
+            let id: UUID
+            let status: String
+        }
+        let rows = try dbQueue.read { db in
+            try State.fetchAll(db, sql: "SELECT id, status FROM transcriptions WHERE status IN (?, ?)",
+                arguments: [Transcription.TranscriptionStatus.error.rawValue,
+                            Transcription.TranscriptionStatus.processing.rawValue])
+        }
+        var failures = 0
+        var processing = 0
+        for row in rows {
+            guard !meetingQueue.contains(row.id) else { continue }
+            if row.status == Transcription.TranscriptionStatus.error.rawValue {
+                failures += 1
+            } else {
+                processing += 1
+            }
+        }
+        var details: [String] = []
+        if fileActive { details.append("Transcribing media.") }
+        if !meetingQueue.isEmpty { details.append("Meeting queue · \(meetingQueue.count).") }
+        if failures > 0 { details.append("Failed in Library · \(failures).") }
+        if fileRetryAvailable { details.append("Retry available in Transcription.") }
+        if fileActive || !meetingQueue.isEmpty {
+            return BackgroundActivity(.active, details.joined(separator: " "))
+        }
+        if processing > 0 { details.append("Marked processing · \(processing).") }
+        if failures > 0 || fileRetryAvailable {
+            return BackgroundActivity(.failed, details.joined(separator: " "))
+        }
+        if processing > 0 { return BackgroundActivity(.queued, details.joined(separator: " ")) }
+        return BackgroundActivity(.idle, "No pending transcriptions.")
     }
 
     /// DatabaseQueue uses one connection. total_changes() tracks writes on

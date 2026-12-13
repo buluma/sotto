@@ -14,6 +14,8 @@ public struct GoogleDriveBackupProgress: Sendable {
 }
 
 public protocol GoogleDriveBackingUp: Sendable {
+    func previewRestore(folder: String, identity: GoogleDriveIdentity) async throws -> DriveRestorePreview
+    func restore(_ preview: DriveRestorePreview, repository: TranscriptionRepositoryProtocol, root: URL) async throws
     func folders(parent: String, identity: GoogleDriveIdentity) async throws -> [GoogleDriveFolder]
     func createFolder(name: String, parent: String, identity: GoogleDriveIdentity) async throws -> GoogleDriveFolder
     func upload(
@@ -380,7 +382,7 @@ public actor GoogleDriveBackupService: GoogleDriveBackingUp {
         try Task.checkCancellation()
         return try await account.accessToken(for: expected)
     }
-    private func request(
+    func request(
         _ method: String, path: String, query: [String: String] = [:], body: [String: Any]? = nil,
         headers: [String: String] = [:], identity: GoogleDriveIdentity, upload: Bool = false, accepting: Set<Int> = []
     ) async throws -> GoogleDriveResponse {
@@ -414,7 +416,7 @@ public actor GoogleDriveBackupService: GoogleDriveBackingUp {
         default: "complete a Drive request"
         }
     }
-    private static func validateID(_ id: String) throws {
+    static func validateID(_ id: String) throws {
         guard !id.isEmpty, id.count <= 256,
             id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
         else {

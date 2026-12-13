@@ -59,6 +59,7 @@ public actor GoogleDriveAutomaticBackup {
     private let uploader: any GoogleDriveBackingUp
     private let preparer: MeetingDriveBackupPreparer
     private var active = false
+    private var uploading: (generation: UUID, candidate: Candidate)?
     private var lastScan: (generation: UUID, token: TranscriptionRepository.BackupChangeToken, date: Date)?
 
     public init(
@@ -73,6 +74,54 @@ public actor GoogleDriveAutomaticBackup {
         self.account = account
         self.uploader = uploader
         self.preparer = preparer
+    }
+
+    /// Unlike status(), observing activity must never repair or rewrite a damaged queue.
+    public func activity() async -> BackgroundActivity {
+        let state: Status
+        do {
+            state = try read()
+        } catch {
+            return BackgroundActivity(.failed, "Could not read the automatic backup queue.")
+        }
+        guard let config = state.configuration else {
+            return BackgroundActivity(.off, "Automatic Drive backup is disabled.")
+        }
+        let inFlight = uploading?.generation == config.generation
+        var pending = 0
+        var retries = 0
+        var failures = 0
+        var needsSignIn = false
+        for entry in state.records.values {
+            switch entry.phase {
+            case .uploaded: continue
+            case .failed: failures += 1
+            case .signInRequired: needsSignIn = true
+            case .pending:
+                if inFlight, uploading?.candidate == entry.candidate { continue }
+                pending += 1
+                if entry.retryAt != nil { retries += 1 }
+            }
+        }
+        var details: [String] = []
+        if inFlight { details.append("Backing up a meeting.") }
+        if config.paused { details.append("Queue paused.") }
+        if pending > 0 { details.append("\(pending) pending.") }
+        if retries > 0 { details.append("\(retries) awaiting retry.") }
+        if failures > 0 { details.append("\(failures) failed. Review Google Drive backups.") }
+        if !config.paused, !needsSignIn, !inFlight {
+            needsSignIn = (try? await account.identity()) != config.identity
+        }
+        if needsSignIn { details.append("Check the connected account in Google Drive backups.") }
+        let phase: BackgroundActivity.Phase
+        if inFlight { phase = .active }
+        else if config.paused { phase = .paused }
+        else if needsSignIn { phase = .blocked }
+        else if failures > 0 { phase = .failed }
+        else if retries > 0 { phase = .retrying }
+        else if pending > 0 { phase = .queued }
+        else { return BackgroundActivity(.idle, "No pending automatic backups.") }
+        return BackgroundActivity(phase, details.joined(separator: " "))
     }
 
     public func status() throws -> Status {
@@ -193,6 +242,8 @@ public actor GoogleDriveAutomaticBackup {
         // disconnected or different account holds the queue instead of
         // recording the same failure on each entry in turn.
         guard try await account.identity() == config.identity else { return false }
+        uploading = (config.generation, entry.candidate)
+        defer { uploading = nil }
         do {
             guard let current = try await source(entry.id) else {
                 try save(nil, replacing: entry, configuration: config)
