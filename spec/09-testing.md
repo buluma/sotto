@@ -109,7 +109,7 @@ The suite includes targeted regressions for progress behavior in URL transcripti
 - `GlobalShortcutManagerTests`: Meeting hotkey registration, conflict detection
 - `TranscriptionServiceTests`: Meeting transcription path (sourceType = .meeting)
 - `DatabaseManagerTests`: sourceType migration, meeting transcription CRUD
-- `MeetingRecordingCrashRecoveryTests`: opt-in real writer/SIGKILL/fresh-process recovery and artifact settlement; see [the process recovery guide](../docs/testing/meeting-process-recovery.md) for commands and qualification limits.
+- `MeetingRecordingCrashRecoveryTests`: The default suite reopens an isolated SQLite library twice after simulated interruptions at artifact, processing, completion and lock-removal boundaries. It checks that a live meeting stays protected and recovered rows keep their IDs, timestamps, audio and notes on the second pass. See [the process recovery guide](../docs/testing/meeting-process-recovery.md) for the additional opt-in SIGKILL tests.
 
 ### STT Scheduler Tests (ADR-016)
 
