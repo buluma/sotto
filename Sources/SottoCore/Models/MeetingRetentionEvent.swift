@@ -28,6 +28,19 @@ public struct MeetingRetentionEvent: Codable, Sendable, Identifiable, FetchableR
         self.count = count
     }
 
+    /// Drops events that repeat the latest recorded decision for the same meeting
+    /// (or, for meeting-less events, the same outcome). Failed sweeps rerun on
+    /// every foreground activation, so repeats would otherwise evict real history.
+    static func changed(_ events: [Self], since history: [Self]) -> [Self] {
+        events.filter { event in
+            guard let latest = history.first(where: {
+                event.meetingID == nil ? $0.meetingID == nil && $0.outcome == event.outcome
+                    : $0.meetingID == event.meetingID
+            }) else { return true }
+            return (latest.outcome, latest.days, latest.count) != (event.outcome, event.days, event.count)
+        }
+    }
+
     // Audit storage must never change cleanup or retry decisions.
     public static func record(_ events: [Self], in repository: TranscriptionRepositoryProtocol) {
         guard !events.isEmpty else { return }

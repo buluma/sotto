@@ -48,6 +48,27 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertFalse(data.contains("meeting-playback"))
     }
 
+    func testRepeatedSweepsRecordOnlyChangedDecisions() throws {
+        let locked = try makeMeeting(ageDays: 32, lockState: .recording)
+        var fresh = try makeMeeting(ageDays: 90).transcription
+        fresh.audioRetentionStartedAt = now
+        for item in [locked.transcription, fresh] { try repo.save(item) }
+        let sweeper = MeetingAudioRetentionSweeper(repository: repo)
+
+        // A failed sweep reruns on every foreground activation; unchanged
+        // decisions must not evict older history.
+        for _ in 0..<3 { _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now) }
+        XCTAssertEqual(Set(try repo.fetchRetentionAudit().map(\.outcome)), [.locked, .retained])
+        XCTAssertEqual(try repo.fetchRetentionAudit().count, 2)
+
+        try FileManager.default.removeItem(at: MeetingRecordingLockFileStore.lockFileURL(for: locked.folderURL))
+        _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now)
+        let latest = try XCTUnwrap(repo.fetchRetentionAudit().first)
+        XCTAssertEqual(latest.meetingID, locked.transcription.id)
+        XCTAssertEqual(latest.outcome, .removed)
+        XCTAssertEqual(try repo.fetchRetentionAudit().count, 3)
+    }
+
     func testFailedRemovalKeepsPlaybackAndManualCleanupRecordsFileCount() throws {
         let meeting = try makeMeeting(ageDays: 31)
         try repo.save(meeting.transcription)

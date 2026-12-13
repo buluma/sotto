@@ -51,7 +51,10 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
             events.append(MeetingRetentionEvent(
                 date: now, days: retention.deleteAfterDays, meetingID: id, outcome: outcome, count: count))
         }
-        defer { MeetingRetentionEvent.record(events, in: repository) }
+        defer {
+            let history = (try? repository.fetchRetentionAudit()) ?? []
+            MeetingRetentionEvent.record(MeetingRetentionEvent.changed(events, since: history), in: repository)
+        }
 
         let transcriptions: [Transcription]
         do {
