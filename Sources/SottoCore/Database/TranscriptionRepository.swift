@@ -57,6 +57,7 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
     func savePreservingUserMetadata(_ transcription: Transcription, originalFileName: String) throws -> Transcription
     func fetch(id: UUID) throws -> Transcription?
     func fetchAll(limit: Int?) throws -> [Transcription]
+    func storedMeetingAudioPaths() throws -> [String]
     func fetchLibraryPage(query: TranscriptionLibraryQuery) throws -> TranscriptionLibraryPage
     func fetchLibraryItem(id: UUID) throws -> TranscriptionLibraryItem?
     func fetchByFilePath(_ filePath: String, sourceType: Transcription.SourceType?) throws -> [Transcription]
@@ -94,6 +95,10 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
 }
 
 extension TranscriptionRepositoryProtocol {
+    public func storedMeetingAudioPaths() throws -> [String] {
+        try fetchAll(limit: nil).compactMap { $0.sourceType == .meeting ? $0.filePath : nil }
+    }
+
     // Adapters must implement atomic edit semantics explicitly; never emulate
     // them with a fetch followed by an upsert.
     public func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot {
@@ -348,6 +353,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
     public func fetch(id: UUID) throws -> Transcription? {
         try dbQueue.read { db in
             try Transcription.fetchOne(db, key: id)
+        }
+    }
+
+    public func storedMeetingAudioPaths() throws -> [String] {
+        try dbQueue.read { db in
+            try String.fetchAll(
+                db, sql: "SELECT filePath FROM transcriptions WHERE sourceType = ? AND filePath IS NOT NULL",
+                arguments: [Transcription.SourceType.meeting.rawValue])
         }
     }
 
@@ -666,6 +679,22 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
         if processing > 0 { return BackgroundActivity(.queued, details.joined(separator: " ")) }
         return BackgroundActivity(.idle, "No pending transcriptions.")
+    }
+
+    /// DatabaseQueue uses one connection. total_changes() tracks writes on
+    /// it, while data_version changes for commits from other connections.
+    struct BackupChangeToken: Equatable {
+        let queue: ObjectIdentifier
+        let localChanges: Int
+        let externalVersion: Int
+    }
+
+    func backupChangeToken() throws -> BackupChangeToken {
+        try dbQueue.read { db in
+            let local = try Int.fetchOne(db, sql: "SELECT total_changes()") ?? 0
+            let external = try Int.fetchOne(db, sql: "PRAGMA data_version") ?? 0
+            return BackupChangeToken(queue: ObjectIdentifier(dbQueue), localChanges: local, externalVersion: external)
+        }
     }
 
     /// Read only backup discovery metadata. Full transcript payloads are

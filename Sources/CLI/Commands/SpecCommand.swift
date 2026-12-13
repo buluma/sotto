@@ -610,6 +610,15 @@ private extension CLISpecCommand {
             output: "Array of saved dictation objects."
         ),
         CLISpecCommand(
+            ["history", "integrity"],
+            summary: "Inspect local meeting audio, manifests and recording locks without making changes.",
+            options: [
+                databaseOption,
+                .option("--meeting-recordings-directory", valueName: "PATH", summary: "Required with an alternate database."),
+            ],
+            output: "Meeting counts and findings with kind, optional meetingID and local path."
+        ),
+        CLISpecCommand(
             ["history", "search"],
             summary: "Search saved dictations by transcript text.",
             arguments: [.argument("query", summary: "Search query.")],
