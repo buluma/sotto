@@ -15,6 +15,57 @@ final class GoogleDriveBackupTests: XCTestCase {
     private var testIdentity: GoogleDriveIdentity {
         GoogleDriveIdentity(permissionID: "owner", email: "owner@example.test")
     }
+    func testActivityReadsArePrivateAndDoNotAdvanceQueueAcrossRestart() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.json")
+        let transport = DriveStubTransport()
+        let account = try connectedAccount(transport: transport)
+        let queue = GoogleDriveAutomaticBackup(queueURL: url, account: account)
+        let now = Date()
+        try await queue.enable(identity: testIdentity, destination: .init(id: "root", name: "Private"), now: now)
+        try await queue.discover([.init(id: UUID(), title: "Secret title", revision: "1", changedAt: now)])
+        let pending = await queue.activity()
+        XCTAssertEqual(pending.phase, .queued)
+        let attempted = try await queue.uploadNext(now: now) { _ in
+            let active = await queue.activity()
+            XCTAssertEqual(active.phase, .active)
+            XCTAssertFalse(active.detail.contains("pending"))
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertTrue(attempted)
+        let before = try Data(contentsOf: url)
+        let reopened = GoogleDriveAutomaticBackup(queueURL: url, account: account)
+        for _ in 0..<3 {
+            let activity = await reopened.activity()
+            XCTAssertEqual(activity.phase, .retrying)
+            XCTAssertFalse(activity.detail.contains("Secret"))
+            XCTAssertFalse(activity.detail.contains("Private"))
+            XCTAssertFalse(activity.detail.contains("@"))
+        }
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        let requests = await transport.requestCount
+        XCTAssertEqual(requests, 0)
+        try await reopened.setPaused(true)
+        let paused = await reopened.activity()
+        XCTAssertEqual(paused.phase, .paused)
+        try await reopened.disable()
+        let disabled = await reopened.activity()
+        XCTAssertEqual(disabled.phase, .off)
+    }
+
+    func testActivityDoesNotRepairCorruptQueue() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.json")
+        let bytes = Data("private invalid contents".utf8)
+        try bytes.write(to: url)
+        let activity = await GoogleDriveAutomaticBackup(queueURL: url).activity()
+        XCTAssertEqual(activity.phase, .failed)
+        XCTAssertFalse(activity.detail.contains("private"))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
     func testQueueSurvivesRestartAndCoalescesChangesWhilePaused() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -99,6 +150,8 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertTrue(retried)
         let uploaded = try await reopened.status()
         XCTAssertEqual(uploaded.entries.first?.phase, .uploaded)
+        let idle = await reopened.activity()
+        XCTAssertEqual(idle.phase, .idle)
 
         var edited = row
         edited.userNotes = "Changed after backup"
@@ -123,6 +176,8 @@ final class GoogleDriveBackupTests: XCTestCase {
         let other = GoogleDriveIdentity(permissionID: "other", email: "other@example.test")
         try await queue.enable(identity: other, destination: .init(id: "root", name: "My Drive"), now: now)
         try await queue.discover([.init(id: UUID(), title: "Meeting", revision: "one", changedAt: now)])
+        let blocked = await queue.activity()
+        XCTAssertEqual(blocked.phase, .blocked)
         let attempted = try await queue.uploadNext(now: now) { _ in
             XCTFail("Account mismatch must not read the source")
             return nil
@@ -200,6 +255,8 @@ final class GoogleDriveBackupTests: XCTestCase {
                 now = try XCTUnwrap(entry.retryAt)
             } else {
                 XCTAssertEqual(entry.phase, .failed)
+                let failed = await queue.activity()
+                XCTAssertEqual(failed.phase, .failed)
             }
         }
     }
@@ -220,6 +277,9 @@ final class GoogleDriveBackupTests: XCTestCase {
         try await queue.discover([.init(id: row.id, title: row.fileName, revision: "one", changedAt: now)])
         let attempted = try await queue.uploadNext(now: now) { _ in
             try await queue.setPaused(true)
+            let finishing = await queue.activity()
+            XCTAssertEqual(finishing.phase, .active)
+            XCTAssertTrue(finishing.detail.contains("paused"))
             return rowSource
         }
         XCTAssertTrue(attempted)

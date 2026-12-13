@@ -628,6 +628,46 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
+    /// Only identifiers and states cross the database boundary. A queued retry may
+    /// still have a persisted error until the worker claims the row.
+    public func transcriptionActivity(
+        meetingQueue: Set<UUID>, fileActive: Bool, fileRetryAvailable: Bool
+    ) throws -> BackgroundActivity {
+        struct State: Decodable, FetchableRecord {
+            let id: UUID
+            let status: String
+        }
+        let rows = try dbQueue.read { db in
+            try State.fetchAll(db, sql: "SELECT id, status FROM transcriptions WHERE status IN (?, ?)",
+                arguments: [Transcription.TranscriptionStatus.error.rawValue,
+                            Transcription.TranscriptionStatus.processing.rawValue])
+        }
+        var failures = 0
+        var processing = 0
+        for row in rows {
+            guard !meetingQueue.contains(row.id) else { continue }
+            if row.status == Transcription.TranscriptionStatus.error.rawValue {
+                failures += 1
+            } else {
+                processing += 1
+            }
+        }
+        var details: [String] = []
+        if fileActive { details.append("Transcribing media.") }
+        if !meetingQueue.isEmpty { details.append("Meeting queue · \(meetingQueue.count).") }
+        if failures > 0 { details.append("Failed in Library · \(failures).") }
+        if fileRetryAvailable { details.append("Retry available in Transcription.") }
+        if fileActive || !meetingQueue.isEmpty {
+            return BackgroundActivity(.active, details.joined(separator: " "))
+        }
+        if processing > 0 { details.append("Marked processing · \(processing).") }
+        if failures > 0 || fileRetryAvailable {
+            return BackgroundActivity(.failed, details.joined(separator: " "))
+        }
+        if processing > 0 { return BackgroundActivity(.queued, details.joined(separator: " ")) }
+        return BackgroundActivity(.idle, "No pending transcriptions.")
+    }
+
     /// Read only backup discovery metadata. Full transcript payloads are
     /// loaded through the same projection used by the manual backup sheet.
     public func fetchAutomaticDriveBackupCandidates() throws -> [GoogleDriveAutomaticBackup.Candidate] {

@@ -5,6 +5,15 @@ import SottoViewModels
 
 @MainActor
 final class MeetingRecoveryCoordinator {
+    private var currentActivity: BackgroundActivity?
+    var activity: BackgroundActivity {
+        if let currentActivity { return currentActivity }
+        let pending = settingsViewModel.pendingMeetingRecoveryCount
+        return pending > 0
+            ? BackgroundActivity(.blocked, "Awaiting review in Settings · \(pending).")
+            : BackgroundActivity(.idle, "No pending recoveries.")
+    }
+
     private let environmentProvider: () -> AppEnvironment?
     private let settingsViewModel: SettingsViewModel
     private let libraryViewModel: TranscriptionLibraryViewModel
@@ -58,10 +67,13 @@ final class MeetingRecoveryCoordinator {
         recoveryService: MeetingRecordingRecoveryServicing,
         source: TelemetryMeetingRecoverySource
     ) async {
+        currentActivity = BackgroundActivity(.active, "Checking interrupted recordings.")
+        defer { if currentActivity?.phase == .active { currentActivity = nil } }
         do {
             let recoveries = try await recoveryService.discoverPendingRecoveries()
             settingsViewModel.refreshPendingMeetingRecoveries()
-            guard !recoveries.isEmpty else { return }
+            guard !recoveries.isEmpty else { currentActivity = nil; return }
+            currentActivity = BackgroundActivity(.blocked, "Awaiting review in Settings · \(recoveries.count).")
             Telemetry.send(.meetingRecoveryDiscovered(
                 count: recoveries.count,
                 source: source,
@@ -150,6 +162,7 @@ final class MeetingRecoveryCoordinator {
         recoveryService: MeetingRecordingRecoveryServicing,
         source: TelemetryMeetingRecoverySource
     ) async {
+        currentActivity = BackgroundActivity(.active, "Recovering interrupted recordings.")
         let startedAt = Date()
         Telemetry.send(.meetingRecoveryStarted(
             count: recoveries.count,
@@ -210,6 +223,7 @@ final class MeetingRecoveryCoordinator {
         recoveryService: MeetingRecordingRecoveryServicing,
         source: TelemetryMeetingRecoverySource
     ) async {
+        currentActivity = BackgroundActivity(.active, "Discarding selected recordings.")
         var lastDiscardedIndex = -1
         do {
             for (index, recovery) in recoveries.enumerated() {
@@ -240,6 +254,7 @@ final class MeetingRecoveryCoordinator {
         _ message: String,
         title: String = "Meeting Recovery Failed"
     ) async {
+        currentActivity = BackgroundActivity(.failed, "Recovery failed. Review interrupted recordings in Settings.")
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title

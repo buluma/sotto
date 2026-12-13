@@ -209,6 +209,7 @@ public final class TranscriptionLibraryViewModel {
     private var transcriptionRepo: TranscriptionRepositoryProtocol?
     public private(set) var speakerAttributionProjectionProvider:
         (@Sendable (Transcription) throws -> SpeakerAttributionProjection)?
+    public var backgroundActivityProvider: (@MainActor () async -> LibraryActivity?)?
     public private(set) var driveBackupSourcesProvider: (@Sendable ([UUID]) async throws -> [MeetingDriveBackupSource])?
     private var loadTask: Task<Void, Never>?
     private var openRequestID = UUID()
