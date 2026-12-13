@@ -45,8 +45,15 @@ public struct TranscriptEditSnapshot: Sendable {
     }
 }
 
+public struct MeetingAudioReference: Decodable, FetchableRecord, Sendable, Equatable {
+    let id: UUID
+    let fileName: String
+    let filePath: String
+}
+
 public protocol TranscriptionRepositoryProtocol: Sendable {
     func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws
+    func meetingAudioReferences() throws -> [MeetingAudioReference]
     func save(_ transcription: Transcription) throws
     func transcriptEditSnapshot(for expected: Transcription) throws -> TranscriptEditSnapshot
     func updateTranscriptText(_ text: String?, expected: TranscriptEditSnapshot) throws -> Transcription
@@ -101,7 +108,14 @@ extension TranscriptionRepositoryProtocol {
     }
 
     public func storedMeetingAudioPaths() throws -> [String] {
-        try fetchAll(limit: nil).compactMap { $0.sourceType == .meeting ? $0.filePath : nil }
+        try meetingAudioReferences().map(\.filePath)
+    }
+
+    public func meetingAudioReferences() throws -> [MeetingAudioReference] {
+        try fetchAll(limit: nil).compactMap { row in
+            guard row.sourceType == .meeting, let path = row.filePath else { return nil }
+            return MeetingAudioReference(id: row.id, fileName: row.fileName, filePath: path)
+        }
     }
 
     // Adapters must implement atomic edit semantics explicitly; never emulate
@@ -369,10 +383,10 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
-    public func storedMeetingAudioPaths() throws -> [String] {
+    public func meetingAudioReferences() throws -> [MeetingAudioReference] {
         try dbQueue.read { db in
-            try String.fetchAll(
-                db, sql: "SELECT filePath FROM transcriptions WHERE sourceType = ? AND filePath IS NOT NULL",
+            try MeetingAudioReference.fetchAll(
+                db, sql: "SELECT id, fileName, filePath FROM transcriptions WHERE sourceType = ? AND filePath IS NOT NULL",
                 arguments: [Transcription.SourceType.meeting.rawValue])
         }
     }

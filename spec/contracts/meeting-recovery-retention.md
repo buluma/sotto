@@ -17,6 +17,8 @@ Meeting recording folders contain user data while capture, mixing, transcription
 
 Settings and CLI bulk cleanup require a Library meeting audio path, a Sotto artifact manifest or Sotto recording metadata in each session folder. Only registered playback filenames, current and legacy meeting tracks, and the compatible source-capture.wav file are eligible. Other audio in a shared root stays untouched. Lock checks still precede removal.
 
+Settings **Review…** scans without mutating files or Library rows. It lists affected session titles (folder names when unregistered), eligible file counts and estimated logical bytes. It counts unrelated visible audio separately. Any session lock blocks the whole action. Cancel discards the review. Confirmation rebuilds the same plan under the media mutation lease and refuses a stale review before removal. Each removal rechecks its lock, file identity, size and modification time. Only paths actually removed are detached by reviewed cleanup. The CLI does not require an interactive preview.
+
 ## Consumers
 
 - Launch/settings recovery UI.

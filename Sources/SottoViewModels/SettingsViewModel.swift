@@ -2122,57 +2122,79 @@ public final class SettingsViewModel {
         refreshStats()
     }
 
-    public func clearMeetingAudio() {
-        storageCleanupError = nil
+    public private(set) var meetingAudioCleanupPreview: MeetingAudioCleanupPreview?
+    public private(set) var isClearingMeetingAudio = false
 
+    private func meetingCleanupRepository() -> TranscriptionRepositoryProtocol? {
         // A live meeting session writes into this same directory
         // (meeting-recordings/{sessionID}/). Wiping it mid-recording would
         // delete the active writer's folder and lose the in-progress meeting,
         // so refuse while a recording is active rather than clobber it.
         guard !isMeetingRecordingActive else {
             storageCleanupError = "Stop the active meeting recording before clearing meeting audio."
-            return
+            return nil
         }
-
-        let dir = meetingRecordingsDirPath()
-        let fm = FileManager.default
-        do {
-            let protectedSessions = try MeetingRecordingLockFileStore().discoverAnySessions(
-                meetingsRoot: URL(fileURLWithPath: dir, isDirectory: true)
-            )
-            guard protectedSessions.isEmpty else {
-                storageCleanupError = "Finish or discard pending meeting recording recovery before clearing meeting audio."
-                refreshStats()
-                refreshPendingMeetingRecoveries()
-                return
-            }
-        } catch {
-            logger.error("Failed to inspect meeting recording locks error=\(error.localizedDescription, privacy: .public)")
-            storageCleanupError = "Could not verify pending meeting recordings: \(error.localizedDescription)"
-            refreshStats()
-            refreshPendingMeetingRecoveries()
-            return
-        }
-
         guard let repo = transcriptionRepo else {
             storageCleanupError = "Could not clear meeting audio: transcription storage is unavailable."
-            refreshStats()
-            refreshPendingMeetingRecoveries()
-            return
+            return nil
         }
+        return repo
+    }
 
+    public func previewMeetingAudioCleanup() async {
+        guard !isClearingMeetingAudio else { return }
+        storageCleanupError = nil
+        meetingAudioCleanupPreview = nil
+        guard let repo = meetingCleanupRepository() else { return }
+        let dir = meetingRecordingsDirPath()
+        let worker = Task.detached(priority: .userInitiated) {
+            try TranscriptionAssetCleanup.previewMeetingAudio(under: dir, repository: repo)
+        }
         do {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: dir, repository: repo, fileManager: fm)
+            let preview = try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            meetingAudioCleanupPreview = preview
         } catch {
-            logger.error("Failed to clear meeting audio error=\(error.localizedDescription, privacy: .public)")
-            storageCleanupError = "Could not clear meeting audio: \(error.localizedDescription)"
-            refreshStats()
+            guard !Task.isCancelled else { return }
+            logger.error("Failed to preview meeting audio error=\(error.localizedDescription, privacy: .private)")
+            storageCleanupError = "Could not preview meeting audio: \(error.localizedDescription)"
+        }
+    }
+
+    public func cancelMeetingAudioCleanup() {
+        meetingAudioCleanupPreview = nil
+    }
+
+    public func clearMeetingAudio() async {
+        guard let preview = meetingAudioCleanupPreview, !isClearingMeetingAudio else { return }
+        meetingAudioCleanupPreview = nil
+        guard let repo = meetingCleanupRepository() else { return }
+        guard preview.lockedSessions.isEmpty else {
+            storageCleanupError = "Finish or discard pending meeting recording recovery before clearing meeting audio."
             refreshPendingMeetingRecoveries()
             return
         }
-        refreshStats()
-        refreshPendingMeetingRecoveries()
+        guard preview.canClear, !Task.isCancelled else { return }
+        let dir = meetingRecordingsDirPath()
+        isClearingMeetingAudio = true
+        defer {
+            isClearingMeetingAudio = false
+            refreshStorageStats()
+            refreshPendingMeetingRecoveries()
+        }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                _ = try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+                    under: dir, repository: repo, reviewed: preview)
+            }.value
+        } catch {
+            logger.error("Failed to clear meeting audio error=\(error.localizedDescription, privacy: .private)")
+            storageCleanupError = "Could not clear meeting audio: \(error.localizedDescription)"
+        }
     }
 
     private func refreshStorageStats() {
