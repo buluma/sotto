@@ -110,6 +110,10 @@ After writer finalization, Stop inspects every settled source in microphone, the
 
 Inspection failure finishes the live session, releases its speech-engine lease, and clears recording state before returning a storage error, allowing another recording to start. The retained marker does not guarantee immediate same-process recovery. Pending writers remain excluded from inspection and retain their existing ownership protection; genuinely empty sessions are deleted only when no writer finalization remains pending.
 
+## Bulk cleanup reconciliation
+
+Unreviewed bulk cleanup (the CLI) clears Library audio paths only for removed or confirmed missing files after enumeration. It reports skipped surviving audio and unreadable metadata as incomplete cleanup. A cleanup reviewed in Settings detaches only the files it removed. On a thrown removal error, either path reconciles only confirmed removals from this attempt.
+
 ## Retention Rule
 
 Scheduled retention selects completed meetings by `COALESCE(audioRetentionStartedAt, createdAt)` and uses the same effective date for in-memory policy decisions. Split eligibility uses that clock as well. External imports retain their historical `createdAt` while a fresh `audioRetentionStartedAt` starts the owned copy's retention window. A nullable additive migration leaves legacy rows unchanged. Whole-row completion merges preserve the stored clock; retranscription and rename do not restart it. The [import contract](meeting-import-v1.md) defines source ownership and interrupted-import recovery through this existing lifecycle.

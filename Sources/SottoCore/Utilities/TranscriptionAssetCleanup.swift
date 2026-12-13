@@ -324,8 +324,9 @@ public enum TranscriptionAssetCleanup {
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
 
+        let references = try repository.meetingAudioReferences()
         let plan = try meetingAudioPlan(under: directoryPath, fileManager: fileManager,
-            references: repository.meetingAudioReferences(), includeExclusions: reviewed != nil)
+            references: references, includeExclusions: reviewed != nil)
         if let reviewed, reviewed != plan { throw MeetingAudioCleanupPreview.changed }
         var removedPaths = Set<String>()
         do {
@@ -346,8 +347,35 @@ public enum TranscriptionAssetCleanup {
             throw removalError
         }
         // A reviewed cleanup must never detach a reference outside the confirmed file set.
-        return try repository.clearStoredAudioPathsForMeetingTranscriptions(
-            under: directoryPath, matching: reviewed == nil ? nil : removedPaths)
+        guard reviewed == nil else {
+            return try repository.clearStoredAudioPathsForMeetingTranscriptions(
+                under: directoryPath, matching: removedPaths)
+        }
+        // Unreviewed cleanup skips hidden, nested and unowned files. Only a
+        // positive missing-file result is equivalent to having removed a stored path.
+        let root = rootURL.standardizedFileURL
+        let resolvedPrefix = root.resolvingSymlinksInPath().path + "/"
+        var incomplete = false
+        for path in references.map(\.filePath) where !path.isEmpty {
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+            guard url.path.hasPrefix(root.path + "/") || (parent.path + "/").hasPrefix(resolvedPrefix) else { continue }
+            do {
+                _ = try fileManager.attributesOfItem(atPath: url.path)
+                incomplete = true
+            } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                removedPaths.insert(url.path)
+            } catch {
+                incomplete = true
+            }
+        }
+        let cleared = try repository.clearStoredAudioPathsForMeetingTranscriptions(
+            under: directoryPath, matching: removedPaths)
+        if incomplete {
+            throw TranscriptionAssetCleanupError.removalFailed(
+                path: directoryPath, reason: "Some meeting audio remains or could not be verified.")
+        }
+        return cleared
     }
 
     public static func removeManagedMeetingAudioFiles(
@@ -490,11 +518,10 @@ public enum TranscriptionAssetCleanup {
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         )
 
-        return Set(files.compactMap { fileURL -> URL? in
+        return Set(try files.compactMap { fileURL -> URL? in
             guard
                 isManagedMeetingAudioFileName(fileURL.lastPathComponent),
-                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey]),
-                values.isRegularFile == true
+                try fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
             else { return nil }
             return fileURL.standardizedFileURL
         })

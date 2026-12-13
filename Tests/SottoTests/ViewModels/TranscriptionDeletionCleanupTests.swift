@@ -414,6 +414,64 @@ final class TranscriptionDeletionCleanupTests: XCTestCase {
         }
     }
 
+    func testBulkCleanupReportsUnreadableFolderAndFileMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data([1]).write(to: audio)
+        let repo = MockTranscriptionRepository()
+        repo.transcriptions = [Transcription(
+            fileName: "Meeting", filePath: audio.path, status: .completed, sourceType: .meeting)]
+        for directory in [root, folder] {
+            let manager = MissingMetadataFileManager()
+            manager.directory = directory
+            XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+                under: root.path, repository: repo, fileManager: manager))
+            XCTAssertEqual(repo.transcriptions.first?.filePath, audio.path)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+        }
+    }
+
+    func testSkippedAudioStaysAttachedWhileRemovedAliasIsCleared() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = sandbox.appendingPathComponent("recordings", isDirectory: true)
+        let alias = sandbox.appendingPathComponent("alias", isDirectory: true)
+        let folder = root.appendingPathComponent("session", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let audio = folder.appendingPathComponent("meeting-playback.m4a")
+        try Data("audio".utf8).write(to: audio)
+        let database = try DatabaseManager()
+        let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+        let storedAudio = alias.appendingPathComponent("session", isDirectory: true)
+            .appendingPathComponent(audio.lastPathComponent)
+        let meeting = Transcription(
+            fileName: "session", filePath: storedAudio.path, status: .completed, sourceType: .meeting)
+        try repository.save(meeting)
+
+        let missing = Transcription(
+            fileName: "missing", filePath: folder.appendingPathComponent("missing.wav").path,
+            status: .completed, sourceType: .meeting)
+        try repository.save(missing)
+        let hidden = folder.appendingPathComponent(".surviving.wav")
+        try Data([1]).write(to: hidden)
+        let skipped = Transcription(
+            fileName: "skipped", filePath: hidden.path, status: .completed, sourceType: .meeting)
+        try repository.save(skipped)
+        XCTAssertThrowsError(try TranscriptionAssetCleanup.clearManagedMeetingAudio(
+            under: root.path, repository: repository, fileManager: .default
+        ))
+        XCTAssertNil(try XCTUnwrap(repository.fetch(id: missing.id)).filePath)
+        XCTAssertEqual(try repository.fetch(id: skipped.id)?.filePath, hidden.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hidden.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertNil(try XCTUnwrap(repository.fetch(id: meeting.id)).filePath)
+    }
+
     func testSuccessfulBulkCleanupDetachesAudioStoredThroughFolderAlias() throws {
         let sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -661,5 +719,20 @@ private final class ThrowingRemoveFileManager: FileManager {
         }
         try super.removeItem(at: url)
         removedURLs.append(url)
+    }
+}
+
+// Simulate an entry disappearing after enumeration but before its metadata read.
+private final class MissingMetadataFileManager: FileManager {
+    var directory: URL?
+
+    override func contentsOfDirectory(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        var entries = try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        if url.standardizedFileURL.path == directory?.standardizedFileURL.path {
+            entries.append(url.appendingPathComponent("vanished.wav"))
+        }
+        return entries
     }
 }
