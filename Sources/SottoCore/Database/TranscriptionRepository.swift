@@ -710,6 +710,27 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
+    /// Missing from completed-only discovery can also mean retranscription.
+    /// Check only unmatched queue IDs, regardless of their current status.
+    func missingTranscriptionIDs(_ ids: Set<UUID>) throws -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
+        return try dbQueue.read { db in
+            var missing = ids
+            let keys = Array(ids)
+            // Stay below SQLite's bind limit even after a bulk Library deletion.
+            let batchSize = 500
+            for start in stride(from: 0, to: keys.count, by: batchSize) {
+                let batch = keys[start..<min(start + batchSize, keys.count)]
+                let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ", ")
+                let existing = try UUID.fetchAll(
+                    db, sql: "SELECT id FROM transcriptions WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(batch))
+                missing.subtract(existing)
+            }
+            return missing
+        }
+    }
+
     /// Read only backup discovery metadata. Full transcript payloads are
     /// loaded through the same projection used by the manual backup sheet.
     public func fetchAutomaticDriveBackupCandidates() throws -> [GoogleDriveAutomaticBackup.Candidate] {
