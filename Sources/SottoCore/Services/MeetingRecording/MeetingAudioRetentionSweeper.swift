@@ -51,15 +51,14 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
         var skippedLockedCount = 0
 
         for transcription in transcriptions {
-            let hasLock = transcription.filePath
-                .map { hasAnyRecordingLock(forAudioPath: $0) }
-                ?? false
+            let hasLock = MeetingAudioFile.isFinalizationInProgress(for: transcription, fileManager: fileManager)
             if hasLock {
                 skippedLockedCount += 1
             }
             candidates.append(MeetingAudioRetentionPolicy.Candidate(
                 id: transcription.id,
-                hasAudioOnDisk: !(transcription.filePath?.isEmpty ?? true),
+                // The candidate query includes detached rows only for pending source cleanup.
+                hasAudioOnDisk: true,
                 isCompleted: transcription.status == .completed,
                 ageReferenceDate: transcription.audioRetentionStartedAt ?? transcription.createdAt,
                 hasRecoveryLock: hasLock
@@ -73,6 +72,15 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
 
         for transcription in transcriptions where eligibleIDs.contains(transcription.id) {
             do {
+                if transcription.filePath == nil {
+                    if try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
+                        for: transcription, repository: repository, fileManager: fileManager) {
+                        detachedCount += 1
+                    } else {
+                        skippedUnmanagedCount += 1
+                    }
+                    continue
+                }
                 let result = try TranscriptionAssetCleanup.detachOwnedMeetingAudio(
                     for: transcription,
                     repository: repository,
@@ -99,13 +107,5 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
             skippedUnmanagedCount: skippedUnmanagedCount,
             failedCount: failedCount
         )
-    }
-
-    private func hasAnyRecordingLock(forAudioPath filePath: String) -> Bool {
-        let folderURL = URL(fileURLWithPath: filePath)
-            .deletingLastPathComponent()
-            .standardizedFileURL
-        let lockURL = MeetingRecordingLockFileStore.lockFileURL(for: folderURL)
-        return fileManager.fileExists(atPath: lockURL.path)
     }
 }

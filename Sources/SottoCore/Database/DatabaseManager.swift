@@ -2445,6 +2445,13 @@ public final class DatabaseManager: Sendable {
             )
         }
 
+        // Internal cleanup state stays out of transcript exports and whole-row edits.
+        migrator.registerMigration("v0.50-meeting-audio-cleanup") { db in
+            if try !db.columns(in: "transcriptions").contains(where: { $0.name == "audioCleanupPending" }) {
+                try db.execute(sql: "ALTER TABLE transcriptions ADD COLUMN audioCleanupPending INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         return migrator
     }
 

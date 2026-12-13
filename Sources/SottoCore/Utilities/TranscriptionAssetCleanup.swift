@@ -232,12 +232,12 @@ public enum TranscriptionAssetCleanup {
             // while a source file removal throws. Keep the
             // DB pointer consistent with disk: if the mixed file is gone, clear
             // `filePath` so the row stops advertising playable audio and the
-            // retention sweeper stops re-selecting and re-failing on it forever.
+            // next retention sweep can retry the remaining sources independently.
             // Re-throw so callers still learn the removal was incomplete.
             if let mixedAudioURL = removalPlan.mixedAudioURL,
                !fileManager.fileExists(atPath: mixedAudioURL.path) {
                 do {
-                    try repository.updateFilePath(id: transcription.id, filePath: nil)
+                    try repository.detachMeetingPlayback(id: transcription.id, cleanupPending: true)
                 } catch {
                     logger.warning(
                         "Failed to clear stranded meeting audio path after partial removal: \(String(describing: error), privacy: .private)"
@@ -248,6 +248,44 @@ public enum TranscriptionAssetCleanup {
         }
         try repository.updateFilePath(id: transcription.id, filePath: nil)
         return MeetingAudioDetachResult(removedOwnedAudio: true, hadAudioPath: true)
+    }
+
+    /// Only retention candidates explicitly marked pending may enter this path.
+    /// Returns false when the row changed or its folder cannot currently be
+    /// proven to be a meeting folder (moved, deleted or on an unmounted
+    /// volume). The pending flag stays set so a later sweep can retry, but
+    /// the sweep reports a skip instead of a failure that would rerun it on
+    /// every activation.
+    static func retryMeetingAudioCleanup(
+        for transcription: Transcription,
+        repository: TranscriptionRepositoryProtocol,
+        fileManager: FileManager
+    ) throws -> Bool {
+        try withMeetingMediaMutationLease(for: transcription) {
+            guard let current = try repository.fetch(id: transcription.id),
+                current.status == .completed, current.filePath == nil,
+                let folder = MeetingArtifactStore.sessionFolderURL(for: current)?.standardizedFileURL,
+                folder == MeetingArtifactStore.sessionFolderURL(for: transcription)?.standardizedFileURL,
+                isKnownMeetingFolder(folder, fileManager: fileManager)
+            else {
+                return false
+            }
+            try assertMeetingFolderUnlocked(folder, fileManager: fileManager, message: "Refusing locked cleanup retry")
+            for name in standardMeetingAudioFileNames {
+                let url = folder.appendingPathComponent(name)
+                do {
+                    let attributes = try fileManager.attributesOfItem(atPath: url.path)
+                    guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                        throw TranscriptionAssetCleanupError.removalFailed(path: url.path, reason: "Unexpected audio file type")
+                    }
+                    try fileManager.removeItem(at: url)
+                } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                    continue
+                }
+            }
+            try repository.detachMeetingPlayback(id: current.id, cleanupPending: false)
+            return true
+        }
     }
 
     private static func meetingAudioRemovalPlan(

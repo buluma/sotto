@@ -89,6 +89,7 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
     @discardableResult
     func updateUserNotes(id: UUID, userNotes: String?) throws -> Bool
     func updateFilePath(id: UUID, filePath: String?) throws
+    func detachMeetingPlayback(id: UUID, cleanupPending: Bool) throws
     func updateMeetingArtifactFolderPath(id: UUID, folderPath: String?) throws
     func clearStoredAudioPathsForURLTranscriptions() throws
     @discardableResult
@@ -257,6 +258,9 @@ extension TranscriptionRepositoryProtocol {
         return true
     }
     public func updateFilePath(id: UUID, filePath: String?) throws {}
+    public func detachMeetingPlayback(id: UUID, cleanupPending: Bool) throws {
+        try updateFilePath(id: id, filePath: nil)
+    }
     public func updateMeetingArtifactFolderPath(id: UUID, folderPath: String?) throws {}
     public func updateFavorite(id: UUID, isFavorite: Bool) throws {}
     public func fetchFavorites() throws -> [Transcription] { [] }
@@ -783,8 +787,7 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         try dbQueue.read { db in
             try Transcription
                 .filter(Transcription.Columns.sourceType == Transcription.SourceType.meeting.rawValue)
-                .filter(Transcription.Columns.filePath != nil)
-                .filter(Transcription.Columns.filePath != "")
+                .filter(sql: "(filePath != '' OR (audioCleanupPending = 1 AND meetingArtifactFolderPath IS NOT NULL))")
                 .filter(Transcription.Columns.status == Transcription.TranscriptionStatus.completed.rawValue)
                 .filter(sql: "COALESCE(audioRetentionStartedAt, createdAt) <= ?", arguments: [cutoff])
                 .order(sql: "COALESCE(audioRetentionStartedAt, createdAt) ASC")
@@ -995,6 +998,17 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
             transcription.updatedAt = Date()
             try transcription.update(db)
             return true
+        }
+    }
+
+    public func detachMeetingPlayback(id: UUID, cleanupPending: Bool) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE transcriptions SET filePath = NULL, audioCleanupPending = ?, updatedAt = ?
+                    WHERE id = ? AND sourceType = ?
+                    """,
+                arguments: [cleanupPending, Date(), id, Transcription.SourceType.meeting.rawValue])
         }
     }
 
