@@ -68,9 +68,11 @@ public enum AppPaths {
         "\(resolvedAppSupportDir(environment: environment))/meeting-recordings"
     }
 
-    /// Audio/artifact storage directory for meeting recordings.
+    /// Audio/artifact storage directory for meeting recordings. Reads the
+    /// app's preferences domain, so a standalone `sotto-cli` sees the folder
+    /// chosen in Settings rather than its own (empty) defaults domain.
     public static var meetingRecordingsDir: String {
-        configuredMeetingRecordingsDir()
+        configuredMeetingRecordingsDir(defaults: appDefaults())
     }
 
     public static func configuredMeetingRecordingsDir(defaults: UserDefaults = .standard) -> String {

@@ -61,6 +61,27 @@ final class AppPathsTests: XCTestCase {
         XCTAssertEqual(AppPaths.configuredMeetingRecordingsDir(defaults: defaults), custom)
     }
 
+    /// SOT-48: a standalone binary (Homebrew/release `sotto-cli`) has its own
+    /// defaults domain. The meeting folder must come from the app's shared
+    /// preferences, never from the calling process's own `.standard` domain.
+    func testMeetingRecordingsDirIgnoresTheCallingProcessDomainOutsideTheApp() throws {
+        guard Bundle.main.bundleIdentifier != AppPaths.preferencesSuiteName else {
+            throw XCTSkip("Runs only outside the app's own bundle.")
+        }
+        let processDefaults = UserDefaults.standard
+        let previous = processDefaults.object(forKey: AppPaths.meetingArtifactsFolderKey)
+        defer { processDefaults.set(previous, forKey: AppPaths.meetingArtifactsFolderKey) }
+        let processOnly = FileManager.default.temporaryDirectory
+            .appendingPathComponent("process-only-meetings-\(UUID().uuidString)").path
+        processDefaults.set(processOnly, forKey: AppPaths.meetingArtifactsFolderKey)
+
+        XCTAssertNotEqual(AppPaths.meetingRecordingsDir, processOnly)
+        XCTAssertEqual(
+            AppPaths.meetingRecordingsDir,
+            AppPaths.configuredMeetingRecordingsDir(defaults: AppPaths.appDefaults())
+        )
+    }
+
     func testDeveloperAppStateDirOverridesAppSupport() {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("sotto-debug-state-\(UUID().uuidString)", isDirectory: true)
