@@ -1,6 +1,7 @@
 import AVFoundation
 import Darwin
 import XCTest
+@testable import Sotto
 @testable import SottoCore
 
 final class MeetingRecordingCrashRecoveryTests: XCTestCase {
@@ -69,6 +70,153 @@ final class MeetingRecordingCrashRecoveryTests: XCTestCase {
     private static let journeyStageEnv = "SOTTO_RECOVERY_JOURNEY_STAGE"
     private static let recoveredText = "The interrupted meeting retained its decision."
     private static let recoveredNotes = "Decision: preserve the local recording."
+
+    private static let savedText = "Already transcribed before the interruption."
+
+    private enum Boundary: String, CaseIterable {
+        case artifactsOnly, processing, completedBeforeRefresh, beforeLockRemoval, live
+    }
+
+    func testReopeningInterruptedMeetingsTwiceSettlesOnlyOrphans() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        let databasePath = root.appendingPathComponent("library.sqlite").path
+        let recordings = root.appendingPathComponent("recordings", isDirectory: true)
+        let writer = try MeetingAudioStorageWriter(folderURL: root)
+        try writer.write(makeSineBuffer(frameCount: 48_000, frequency: 220), source: .microphone)
+        await finalize(writer)
+        let audio = try Data(contentsOf: root.appendingPathComponent("microphone-raw.m4a"))
+        XCTAssertFalse(audio.isEmpty)
+
+        // Stop at each durable boundary without calling settlement. No repository
+        // or service from the interrupted run is handed to the next launch.
+        let sessions = try await persistInterruptedMeetings(
+            recordings: recordings, databasePath: databasePath, audio: audio)
+        var firstPassRows: [UUID: Date] = [:]
+        for pass in 1...2 {
+            let database = try DatabaseManager(path: databasePath)
+            let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+            let prompts = PromptResultRepository(dbQueue: database.dbQueue)
+            let processor = MockAudioProcessor()
+            await processor.configure(convertResult: root.appendingPathComponent("converted.wav"))
+            let stt = MockSTTClient()
+            await stt.configure(result: STTResult(text: Self.recoveredText))
+            let service = TranscriptionService(
+                audioProcessor: processor, sttTranscriber: stt, transcriptionRepo: repository,
+                promptResultRepo: prompts, shouldAutoGenerateMeetingTitles: { false },
+                shouldDiarize: { false }, shouldDiarizeMeetings: { false }, meetingAutomationHookRunner: nil)
+            let recovery = MeetingRecordingRecoveryService(
+                meetingsRoot: recordings, transcriptionService: service, transcriptionRepo: repository,
+                meetingArtifactStore: MeetingArtifactStore(), promptResultRepo: prompts,
+                micConditionerFactory: { PassthroughMicConditioner() })
+
+            let reconciled = try await MeetingFinalizationReconciler.reconcileStaleProcessingRows(
+                repository: repository)
+            let processingID = try XCTUnwrap(sessions[.processing]?.rowID)
+            XCTAssertEqual(reconciled, pass == 1 ? [processingID] : [])
+            if pass == 1 {
+                XCTAssertEqual(try repository.fetch(id: processingID)?.status, .error)
+            }
+            let pending = try await recovery.discoverPendingRecoveries()
+            let orphanIDs = sessions.filter { $0.key != .live }.map { $0.value.sessionID }
+            XCTAssertEqual(Set(pending.map(\.sessionId)), pass == 1 ? Set(orphanIDs) : [])
+            for lock in pending {
+                _ = try await recovery.recover(lock)
+            }
+            let calls = await stt.transcribeCallCount
+            XCTAssertEqual(calls, pass == 1 ? 2 : 0)
+
+            let rows = try repository.fetchAll()
+            XCTAssertEqual(rows.count, sessions.count)
+            for (boundary, session) in sessions {
+                let folder = recordings.appendingPathComponent(session.sessionID.uuidString, isDirectory: true)
+                let matches = rows.filter { row in
+                    guard let path = row.meetingArtifactFolderPath else { return false }
+                    return MeetingArtifactPathAliases.matches(path, for: folder)
+                }
+                XCTAssertEqual(matches.count, 1, boundary.rawValue)
+                let row = try XCTUnwrap(matches.first, boundary.rawValue)
+                if boundary != .artifactsOnly {
+                    XCTAssertEqual(row.id, session.rowID)
+                }
+                XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("microphone-raw.m4a")), audio)
+                let notes = try String(contentsOf: MeetingNotesFile.fileURL(for: folder), encoding: .utf8)
+                let lockURL = MeetingRecordingLockFileStore.lockFileURL(for: folder)
+                if boundary == .live {
+                    XCTAssertEqual(row.status, .processing)
+                    XCTAssertEqual(row.userNotes, Self.recoveredNotes)
+                    XCTAssertEqual(try Data(contentsOf: lockURL), session.lockBytes)
+                    XCTAssertTrue(notes.contains(session.lockNotes))
+                    continue
+                }
+                XCTAssertEqual(row.status, .completed)
+                let needsSTT = boundary == .artifactsOnly || boundary == .processing
+                XCTAssertEqual(row.rawTranscript, needsSTT ? Self.recoveredText : Self.savedText)
+                XCTAssertEqual(row.userNotes, Self.recoveredNotes)
+                XCTAssertTrue(notes.contains(Self.recoveredNotes))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL.path))
+                let playback = folder.appendingPathComponent("meeting-playback.m4a")
+                XCTAssertGreaterThan(try AVAudioFile(forReading: playback).length, 0)
+                let manifest = try Data(contentsOf: folder.appendingPathComponent("manifest.json"))
+                let json = try XCTUnwrap(JSONSerialization.jsonObject(with: manifest) as? [String: Any])
+                XCTAssertEqual((json["meeting"] as? [String: Any])?["id"] as? String, row.id.uuidString)
+            }
+            let revisions = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.updatedAt) })
+            if pass == 1 {
+                firstPassRows = revisions
+            } else {
+                XCTAssertEqual(revisions, firstPassRows)
+            }
+        }
+    }
+
+    private struct InterruptedSession {
+        let sessionID: UUID
+        let rowID: UUID
+        let lockNotes: String
+        let lockBytes: Data
+    }
+
+    private func persistInterruptedMeetings(recordings: URL, databasePath: String, audio: Data) async throws
+        -> [Boundary: InterruptedSession]
+    {
+        let database = try DatabaseManager(path: databasePath)
+        let repository = TranscriptionRepository(dbQueue: database.dbQueue)
+        var sessions: [Boundary: InterruptedSession] = [:]
+        for boundary in Boundary.allCases {
+            let id = UUID()
+            let folder = recordings.appendingPathComponent(id.uuidString, isDirectory: true)
+            let notes = boundary == .artifactsOnly ? Self.recoveredNotes : "Earlier capture notes"
+            let lock = MeetingRecordingLockFile(
+                sessionId: id, startedAt: Date(), pid: boundary == .live ? getpid() : 0,
+                displayName: boundary.rawValue, state: .awaitingTranscription, notes: notes)
+            try MeetingRecordingLockFileStore().write(lock, folderURL: folder)
+            try audio.write(to: folder.appendingPathComponent("microphone-raw.m4a"))
+            let playback = folder.appendingPathComponent("meeting-playback.m4a")
+            try audio.write(to: playback)
+            try await MeetingNotesFile.write(notes: notes, displayName: lock.displayName, to: folder)
+            var row = Transcription(
+                fileName: lock.displayName, filePath: playback.path, meetingArtifactFolderPath: folder.path,
+                status: .processing, sourceType: .meeting, userNotes: Self.recoveredNotes)
+            if boundary != .artifactsOnly {
+                try repository.save(row)
+            }
+            if boundary == .completedBeforeRefresh || boundary == .beforeLockRemoval {
+                row.status = .completed
+                row.rawTranscript = Self.savedText
+                try repository.save(row)
+                if boundary == .beforeLockRemoval {
+                    try await MeetingArtifactStore().materialize(transcription: row)
+                }
+            }
+            sessions[boundary] = InterruptedSession(
+                sessionID: id, rowID: row.id, lockNotes: notes,
+                lockBytes: try Data(contentsOf: MeetingRecordingLockFileStore.lockFileURL(for: folder)))
+        }
+        return sessions
+    }
 
     func testKilledRecordingRecoversInFreshProcessAndRemainsIdempotent() async throws {
         try XCTSkipUnless(

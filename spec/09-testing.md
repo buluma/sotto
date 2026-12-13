@@ -8,6 +8,8 @@
 
 Tests exist to catch regressions and validate behavior at service boundaries. We don't chase coverage numbers. Every test must be deterministic, fast, and produce clear error messages.
 
+For repeatable Library load, search, manifest and idle backup measurements, see the [opt-in large Library benchmark](../docs/library-backup-benchmark.md).
+
 ## Test Categories
 
 ### Unit Tests
@@ -107,7 +109,7 @@ The suite includes targeted regressions for progress behavior in URL transcripti
 - `GlobalShortcutManagerTests`: Meeting hotkey registration, conflict detection
 - `TranscriptionServiceTests`: Meeting transcription path (sourceType = .meeting)
 - `DatabaseManagerTests`: sourceType migration, meeting transcription CRUD
-- `MeetingRecordingCrashRecoveryTests`: opt-in real writer/SIGKILL/fresh-process recovery and artifact settlement; see [the process recovery guide](../docs/testing/meeting-process-recovery.md) for commands and qualification limits.
+- `MeetingRecordingCrashRecoveryTests`: The default suite reopens an isolated SQLite library twice after simulated interruptions at artifact, processing, completion and lock-removal boundaries. It checks that a live meeting stays protected and recovered rows keep their IDs, timestamps, audio and notes on the second pass. See [the process recovery guide](../docs/testing/meeting-process-recovery.md) for the additional opt-in SIGKILL tests.
 
 ### STT Scheduler Tests (ADR-016)
 

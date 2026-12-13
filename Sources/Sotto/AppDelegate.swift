@@ -548,8 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let logger = Logger(subsystem: "com.sotto", category: "GoogleDriveBackup")
             while !Task.isCancelled {
                 do {
-                    if try await backup.status().configuration != nil {
-                        try await backup.discover(repository.fetchAutomaticDriveBackupCandidates())
+                    if try await backup.poll(repository: repository).hasWork {
                         for _ in 0..<10 {
                             try Task.checkCancellation()
                             let attempted = try await backup.uploadNext { id in
