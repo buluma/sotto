@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 
 ## Unreleased
 
+- Fixed: a standalone `sotto-cli` now uses the meeting recordings folder chosen in the app. Previously `history clear-meeting-audio` used the default folder when a custom one was set and could report success without removing anything.
 - Added `history integrity [--json]` to inspect meeting audio, manifests, conflicts and orphaned sessions without repairs or uploads.
 - `history clear-meeting-audio` uses the same file selection as the Settings preview and rechecks file identity before removal. Its flags and confirmation behavior are unchanged.
 - `history clear-meeting-audio` records bulk cleanup results in local retention history. Command output and exit codes are unchanged.
