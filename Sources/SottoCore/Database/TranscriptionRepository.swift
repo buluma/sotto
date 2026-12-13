@@ -71,6 +71,9 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
     func fetchByFilePath(_ filePath: String, sourceType: Transcription.SourceType?) throws -> [Transcription]
     func fetchMeetings(withStatus status: Transcription.TranscriptionStatus) throws -> [Transcription]
     func fetchMeetingAudioRetentionCandidates(createdAtOrBefore cutoff: Date) throws -> [Transcription]
+    func countRetainedMeetingAudio(after cutoff: Date) throws -> Int
+    func recordRetentionAudit(_ events: [MeetingRetentionEvent]) throws
+    func fetchRetentionAudit() throws -> [MeetingRetentionEvent]
     func fetchCompletedByVideoID(_ videoID: String) throws -> Transcription?
     func count() throws -> Int
     func search(query: String, limit: Int?) throws -> [Transcription]
@@ -104,6 +107,10 @@ public protocol TranscriptionRepositoryProtocol: Sendable {
 }
 
 extension TranscriptionRepositoryProtocol {
+    public func countRetainedMeetingAudio(after cutoff: Date) throws -> Int { 0 }
+    public func recordRetentionAudit(_ events: [MeetingRetentionEvent]) throws {}
+    public func fetchRetentionAudit() throws -> [MeetingRetentionEvent] { [] }
+
     public func insertRestoredMeeting(_ meeting: Transcription, results: [PromptResult]) throws {
         throw GoogleDriveError.message("This Library does not support meeting restore.")
     }
@@ -792,6 +799,34 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
                 .filter(sql: "COALESCE(audioRetentionStartedAt, createdAt) <= ?", arguments: [cutoff])
                 .order(sql: "COALESCE(audioRetentionStartedAt, createdAt) ASC")
                 .fetchAll(db)
+        }
+    }
+
+    public func countRetainedMeetingAudio(after cutoff: Date) throws -> Int {
+        try dbQueue.read { db in
+            try Transcription
+                .filter(Transcription.Columns.sourceType == Transcription.SourceType.meeting.rawValue)
+                .filter(Transcription.Columns.status == Transcription.TranscriptionStatus.completed.rawValue)
+                .filter(sql: "filePath != '' AND COALESCE(audioRetentionStartedAt, createdAt) > ?", arguments: [cutoff])
+                .fetchCount(db)
+        }
+    }
+
+    public func recordRetentionAudit(_ events: [MeetingRetentionEvent]) throws {
+        try dbQueue.write { db in
+            for event in events.suffix(MeetingRetentionEvent.limit) {
+                try event.insert(db)
+            }
+            try db.execute(sql: """
+                DELETE FROM meeting_retention_events WHERE rowid NOT IN
+                    (SELECT rowid FROM meeting_retention_events ORDER BY rowid DESC LIMIT ?)
+                """, arguments: [MeetingRetentionEvent.limit])
+        }
+    }
+
+    public func fetchRetentionAudit() throws -> [MeetingRetentionEvent] {
+        try dbQueue.read { db in
+            try MeetingRetentionEvent.order(sql: "rowid DESC").fetchAll(db)
         }
     }
 

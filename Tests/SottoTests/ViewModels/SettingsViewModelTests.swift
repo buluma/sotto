@@ -2381,6 +2381,22 @@ final class SettingsViewModelTests: XCTestCase {
         )
     }
 
+    func testRetentionHistoryShowsManualCleanupRefusal() async throws {
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        viewModel.configure(
+            permissionService: mockPermissions,
+            dictationRepo: mockRepo,
+            transcriptionRepo: repository,
+            entitlementsService: entitlements,
+            checkoutURL: nil
+        )
+        viewModel.meetingRecordingActiveProvider = { true }
+        await viewModel.previewMeetingAudioCleanup()
+
+        let history = try await viewModel.meetingRetentionHistory()
+        XCTAssertEqual(history.map(\.outcome), [.manualActive])
+    }
+
     func testClearMeetingAudioRefusesWhileMeetingRecordingActive() async throws {
         let folder = meetingRecordingsTestDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

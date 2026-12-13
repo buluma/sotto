@@ -46,7 +46,30 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
         }
 
         let cutoff = now.addingTimeInterval(-TimeInterval(retention.deleteAfterDays * 24 * 60 * 60))
-        let transcriptions = try repository.fetchMeetingAudioRetentionCandidates(createdAtOrBefore: cutoff)
+        var events: [MeetingRetentionEvent] = []
+        func record(_ outcome: MeetingRetentionEvent.Outcome, _ id: UUID? = nil, count: Int = 1) {
+            events.append(MeetingRetentionEvent(
+                date: now, days: retention.deleteAfterDays, meetingID: id, outcome: outcome, count: count))
+        }
+        defer {
+            let history = (try? repository.fetchRetentionAudit()) ?? []
+            MeetingRetentionEvent.record(MeetingRetentionEvent.changed(events, since: history), in: repository)
+        }
+
+        let transcriptions: [Transcription]
+        do {
+            transcriptions = try repository.fetchMeetingAudioRetentionCandidates(createdAtOrBefore: cutoff)
+        } catch {
+            record(.scanFailed)
+            throw error
+        }
+        do {
+            let retained = try repository.countRetainedMeetingAudio(after: cutoff)
+            if retained > 0 { record(.retained, count: retained) }
+        } catch {
+            logger.warning("Could not count meetings within the retention window")
+        }
+
         var candidates: [MeetingAudioRetentionPolicy.Candidate] = []
         var skippedLockedCount = 0
 
@@ -54,6 +77,7 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
             let hasLock = MeetingAudioFile.isFinalizationInProgress(for: transcription, fileManager: fileManager)
             if hasLock {
                 skippedLockedCount += 1
+                record(.locked, transcription.id)
             }
             candidates.append(MeetingAudioRetentionPolicy.Candidate(
                 id: transcription.id,
@@ -71,13 +95,16 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
         var failedCount = 0
 
         for transcription in transcriptions where eligibleIDs.contains(transcription.id) {
+            var removedFiles = 0
             do {
                 if transcription.filePath == nil {
                     if try TranscriptionAssetCleanup.retryMeetingAudioCleanup(
                         for: transcription, repository: repository, fileManager: fileManager) {
                         detachedCount += 1
+                        record(.retryRemoved, transcription.id)
                     } else {
                         skippedUnmanagedCount += 1
+                        record(.unmanaged, transcription.id)
                     }
                     continue
                 }
@@ -85,14 +112,22 @@ public final class MeetingAudioRetentionSweeper: @unchecked Sendable {
                     for: transcription,
                     repository: repository,
                     fileManager: fileManager
-                )
+                ) { _ in removedFiles += 1 }
                 if result.detached {
+                    record(removedFiles == 0 ? .missing : .removed, transcription.id, count: removedFiles)
                     detachedCount += 1
                 } else {
                     skippedUnmanagedCount += 1
+                    record(.unmanaged, transcription.id)
                 }
             } catch {
                 failedCount += 1
+                if let path = transcription.filePath {
+                    let partial = removedFiles > 0 || !fileManager.fileExists(atPath: path)
+                    record(partial ? .partial : .failed, transcription.id, count: removedFiles)
+                } else {
+                    record(.retryFailed, transcription.id)
+                }
                 logger.warning(
                     "meeting_audio_retention_detach_failed id=\(transcription.id.uuidString, privacy: .public) error=\(error.localizedDescription, privacy: .private)"
                 )

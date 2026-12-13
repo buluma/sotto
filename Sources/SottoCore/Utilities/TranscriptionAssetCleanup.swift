@@ -141,8 +141,18 @@ public enum TranscriptionAssetCleanup {
         repository: TranscriptionRepositoryProtocol,
         fileManager: FileManager = .default
     ) throws -> MeetingAudioDetachResult {
+        try detachOwnedMeetingAudio(for: transcription, repository: repository, fileManager: fileManager) { _ in }
+    }
+
+    static func detachOwnedMeetingAudio(
+        for transcription: Transcription,
+        repository: TranscriptionRepositoryProtocol,
+        fileManager: FileManager,
+        didRemove: (URL) -> Void
+    ) throws -> MeetingAudioDetachResult {
         try withMeetingMediaMutationLease(for: transcription) {
-            try detachOwnedMeetingAudioUnlocked(for: transcription, repository: repository, fileManager: fileManager)
+            try detachOwnedMeetingAudioUnlocked(
+                for: transcription, repository: repository, fileManager: fileManager, didRemove: didRemove)
         }
     }
 
@@ -205,7 +215,8 @@ public enum TranscriptionAssetCleanup {
     private static func detachOwnedMeetingAudioUnlocked(
         for transcription: Transcription,
         repository: TranscriptionRepositoryProtocol,
-        fileManager: FileManager
+        fileManager: FileManager,
+        didRemove: (URL) -> Void
     ) throws -> MeetingAudioDetachResult {
         let hasAudioPath = !(transcription.filePath?.isEmpty ?? true)
         guard hasAudioPath else {
@@ -225,7 +236,7 @@ public enum TranscriptionAssetCleanup {
             folderPath: removalPlan.folderURL.path
         )
         do {
-            try removeMeetingAudioFiles(removalPlan, fileManager: fileManager)
+            try removeMeetingAudioFiles(removalPlan, fileManager: fileManager, didRemove: didRemove)
         } catch let removalError {
             // The candidate set is unordered, so a mid-loop failure can leave the
             // playback file (the one `filePath` points at) already deleted
@@ -358,6 +369,16 @@ public enum TranscriptionAssetCleanup {
         fileManager: FileManager = .default,
         reviewed: MeetingAudioCleanupPreview? = nil
     ) throws -> [UUID] {
+        // Counts only files this call removed; confirmed-missing paths are
+        // detached too but are not reported as removals.
+        var removedFileCount = 0
+        var completed = false
+        defer {
+            let outcome: MeetingRetentionEvent.Outcome = completed ? .manualRemoved :
+                (removedFileCount == 0 ? .manualFailed : .manualPartial)
+            MeetingRetentionEvent.record([MeetingRetentionEvent(
+                date: Date(), outcome: outcome, count: removedFileCount)], in: repository)
+        }
         let rootURL = URL(fileURLWithPath: directoryPath, isDirectory: true)
         let lease = try MeetingMediaMutationLease.acquire(roots: [rootURL])
         defer { lease.release() }
@@ -370,6 +391,7 @@ public enum TranscriptionAssetCleanup {
         do {
             try removePlannedAudio(plan, fileManager: fileManager) { removed in
                 removedPaths.insert(removed.path)
+                removedFileCount += 1
             }
         } catch let removalError {
             if !removedPaths.isEmpty {
@@ -386,8 +408,10 @@ public enum TranscriptionAssetCleanup {
         }
         // A reviewed cleanup must never detach a reference outside the confirmed file set.
         guard reviewed == nil else {
-            return try repository.clearStoredAudioPathsForMeetingTranscriptions(
+            let ids = try repository.clearStoredAudioPathsForMeetingTranscriptions(
                 under: directoryPath, matching: removedPaths)
+            completed = true
+            return ids
         }
         // Unreviewed cleanup skips hidden, nested and unowned files. Only a
         // positive missing-file result is equivalent to having removed a stored path.
@@ -413,6 +437,7 @@ public enum TranscriptionAssetCleanup {
             throw TranscriptionAssetCleanupError.removalFailed(
                 path: directoryPath, reason: "Some meeting audio remains or could not be verified.")
         }
+        completed = true
         return cleared
     }
 

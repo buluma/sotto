@@ -2122,6 +2122,19 @@ public final class SettingsViewModel {
         refreshStats()
     }
 
+    public func meetingRetentionHistory() async throws -> [MeetingRetentionEvent] {
+        guard let repo = transcriptionRepo else { throw CocoaError(.fileReadUnknown) }
+        return try await Task.detached(priority: .utility) {
+            try repo.fetchRetentionAudit()
+        }.value
+    }
+
+    private func recordSkip(_ outcome: MeetingRetentionEvent.Outcome) {
+        if let repo = transcriptionRepo {
+            MeetingRetentionEvent.record([MeetingRetentionEvent(date: Date(), outcome: outcome)], in: repo)
+        }
+    }
+
     public private(set) var meetingAudioCleanupPreview: MeetingAudioCleanupPreview?
     public private(set) var isClearingMeetingAudio = false
 
@@ -2131,6 +2144,7 @@ public final class SettingsViewModel {
         // delete the active writer's folder and lose the in-progress meeting,
         // so refuse while a recording is active rather than clobber it.
         guard !isMeetingRecordingActive else {
+            recordSkip(.manualActive)
             storageCleanupError = "Stop the active meeting recording before clearing meeting audio."
             return nil
         }
@@ -2174,6 +2188,7 @@ public final class SettingsViewModel {
         meetingAudioCleanupPreview = nil
         guard let repo = meetingCleanupRepository() else { return }
         guard preview.lockedSessions.isEmpty else {
+            recordSkip(.manualLocked)
             storageCleanupError = "Finish or discard pending meeting recording recovery before clearing meeting audio."
             refreshPendingMeetingRecoveries()
             return

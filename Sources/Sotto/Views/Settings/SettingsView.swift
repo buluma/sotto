@@ -2057,6 +2057,8 @@ struct SettingsView: View {
         }
     }
 
+    @State private var showingRetentionHistory = false
+
     private var meetingAudioRetentionRow: some View {
         VStack(alignment: .leading, spacing: DesignSystem.Spacing.sm) {
             HStack(alignment: .center, spacing: DesignSystem.Spacing.md) {
@@ -2098,6 +2100,12 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+
+            Button("View retention history") { showingRetentionHistory = true }
+                .sottoAction(.secondary)
+                .sheet(isPresented: $showingRetentionHistory) {
+                    MeetingRetentionHistoryView(viewModel: viewModel)
+                }
 
             Text("Transcripts stay. Removed audio is deleted permanently, so those meetings can no longer be played back, retranscribed, or analyzed for speakers.")
                 .font(DesignSystem.Typography.caption)

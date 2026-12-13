@@ -24,6 +24,85 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         repo = nil
     }
 
+    func testAuditPersistsMixedDecisionsWithoutMeetingContent() throws {
+        let path = rootURL.appendingPathComponent("audit.db").path
+        repo = try TranscriptionRepository(dbQueue: DatabaseManager(path: path).dbQueue)
+        let expired = try makeMeeting(ageDays: 31)
+        let locked = try makeMeeting(ageDays: 32, lockState: .recording)
+        var fresh = try makeMeeting(ageDays: 90).transcription
+        fresh.audioRetentionStartedAt = now
+        var row = expired.transcription
+        row.rawTranscript = "private words"
+        for item in [row, locked.transcription, fresh] { try repo.save(item) }
+
+        _ = try MeetingAudioRetentionSweeper(repository: repo).sweep(retention: .deleteAfterDays(30), now: now)
+        repo = try TranscriptionRepository(dbQueue: DatabaseManager(path: path).dbQueue)
+        let entries = try repo.fetchRetentionAudit()
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries.first { $0.meetingID == row.id }?.outcome, .removed)
+        XCTAssertEqual(entries.first { $0.meetingID == locked.transcription.id }?.outcome, .locked)
+        XCTAssertEqual(entries.first { $0.outcome == .retained }?.count, 1)
+        XCTAssertTrue(entries.allSatisfy { $0.days == 30 && $0.date == now })
+        let data = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
+        XCTAssertFalse(data.contains("private words"))
+        XCTAssertFalse(data.contains("meeting-playback"))
+    }
+
+    func testRepeatedSweepsRecordOnlyChangedDecisions() throws {
+        let locked = try makeMeeting(ageDays: 32, lockState: .recording)
+        var fresh = try makeMeeting(ageDays: 90).transcription
+        fresh.audioRetentionStartedAt = now
+        for item in [locked.transcription, fresh] { try repo.save(item) }
+        let sweeper = MeetingAudioRetentionSweeper(repository: repo)
+
+        // A failed sweep reruns on every foreground activation; unchanged
+        // decisions must not evict older history.
+        for _ in 0..<3 { _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now) }
+        XCTAssertEqual(Set(try repo.fetchRetentionAudit().map(\.outcome)), [.locked, .retained])
+        XCTAssertEqual(try repo.fetchRetentionAudit().count, 2)
+
+        try FileManager.default.removeItem(at: MeetingRecordingLockFileStore.lockFileURL(for: locked.folderURL))
+        _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now)
+        let latest = try XCTUnwrap(repo.fetchRetentionAudit().first)
+        XCTAssertEqual(latest.meetingID, locked.transcription.id)
+        XCTAssertEqual(latest.outcome, .removed)
+        XCTAssertEqual(try repo.fetchRetentionAudit().count, 3)
+    }
+
+    func testFailedRemovalKeepsPlaybackAndManualCleanupRecordsFileCount() throws {
+        let meeting = try makeMeeting(ageDays: 31)
+        try repo.save(meeting.transcription)
+        let failing = MeetingAudioRetentionSweeper(repository: repo, fileManager: RetentionRemovalFailure())
+        XCTAssertEqual(try failing.sweep(retention: .deleteAfterDays(30), now: now).failedCount, 1)
+        XCTAssertEqual(try repo.fetchRetentionAudit().first?.outcome, .failed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: meeting.audioURL.path))
+
+        try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: rootURL.path, repository: repo)
+        let event = try XCTUnwrap(repo.fetchRetentionAudit().first)
+        XCTAssertEqual(event.outcome, .manualRemoved)
+        XCTAssertNil(event.days)
+        XCTAssertEqual(event.count, 1)
+    }
+
+    func testAlreadyMissingAudioIsDetachedWithoutClaimingRemoval() throws {
+        let meeting = try makeMeeting(ageDays: 31)
+        try repo.save(meeting.transcription)
+        try FileManager.default.removeItem(at: meeting.audioURL)
+        _ = try MeetingAudioRetentionSweeper(repository: repo).sweep(retention: .deleteAfterDays(30), now: now)
+        XCTAssertEqual(try repo.fetchRetentionAudit().first?.outcome, .missing)
+        XCTAssertNil(try XCTUnwrap(repo.fetch(id: meeting.transcription.id)).filePath)
+    }
+
+    func testAuditPrunesOldestEntries() throws {
+        for index in 0...MeetingRetentionEvent.limit {
+            try repo.recordRetentionAudit([MeetingRetentionEvent(
+                date: now.addingTimeInterval(Double(index)), days: 30, outcome: .failed)])
+        }
+        let entries = try repo.fetchRetentionAudit()
+        XCTAssertEqual(entries.count, MeetingRetentionEvent.limit)
+        XCTAssertEqual(entries.last?.date, now.addingTimeInterval(1))
+    }
+
     func testPartialRemovalRetriesAfterRestartAndRespectsLocks() throws {
         let databasePath = rootURL.appendingPathComponent("retention.db").path
         repo = try TranscriptionRepository(dbQueue: DatabaseManager(path: databasePath).dbQueue)
@@ -50,6 +129,7 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: raw.path))
         XCTAssertNil(try XCTUnwrap(repo.fetch(id: meeting.transcription.id)).filePath)
         XCTAssertEqual(try restarted.sweep(retention: .deleteAfterDays(30), now: now).eligibleCount, 0)
+        XCTAssertEqual(try repo.fetchRetentionAudit().map(\.outcome), [.retryRemoved, .retryFailed, .locked, .partial])
     }
 
     func testPendingRetrySkipsUnreachableFolderWithoutFailingAndResumesLater() throws {
@@ -70,6 +150,9 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertEqual(unreachable.failedCount, 0)
         XCTAssertEqual(unreachable.skippedUnmanagedCount, 1)
         XCTAssertEqual(unreachable.detachedCount, 0)
+        _ = try sweeper.sweep(retention: .deleteAfterDays(30), now: now)
+        let skips = try repo.fetchRetentionAudit().filter { $0.meetingID == meeting.transcription.id && $0.outcome == .unmanaged }
+        XCTAssertEqual(skips.count, 1, "Repeated skips of the same retry must not flood history")
 
         try FileManager.default.moveItem(at: parked, to: meeting.folderURL)
         XCTAssertEqual(try sweeper.sweep(retention: .deleteAfterDays(30), now: now).detachedCount, 1)
@@ -169,6 +252,7 @@ final class MeetingAudioRetentionSweeperTests: XCTestCase {
         XCTAssertEqual(result.detachedCount, 0)
         XCTAssertEqual(result.skippedUnmanagedCount, 1)
         XCTAssertEqual(try repo.fetch(id: external.id)?.filePath, externalPath)
+        XCTAssertEqual(try repo.fetchRetentionAudit().first?.outcome, .unmanaged)
     }
 
     func testSweepSkipsAnyRecordingLockFileEvenWhenUnreadable() throws {
