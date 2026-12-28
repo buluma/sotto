@@ -57,6 +57,13 @@ public enum LibraryIntegrity {
             func add(_ kind: Finding.Kind, _ url: URL) {
                 report.findings.append(Finding(kind: kind, meetingID: meeting.id, path: url.path))
             }
+            // Decide protection first: a session being recorded or recovered gets no findings.
+            // An unlocked meeting that shares its audio still reports its own saved paths.
+            let protection = Result { try fileType(folder) == .typeDirectory && isProtected(folder) }
+            if case .success(true) = protection {
+                protectedFolders.insert(folder.path)
+                continue
+            }
             if folders[folder.path, default: []].count > 1 { add(.sharedFolder, folder) }
             if let audio = meeting.audio {
                 if audioCounts[audio.resolvingSymlinksInPath().path, default: []].count > 1 {
@@ -71,12 +78,10 @@ public enum LibraryIntegrity {
                     add(.missingFolder, folder)
                     continue
                 }
-                if try isProtected(folder) {
-                    protectedFolders.insert(folder.path)
-                    continue
-                }
+                _ = try protection.get()
                 if let audio = meeting.audio {
-                    if try fileType(audio) != .typeRegular { add(.missingAudio, audio) }
+                    // fileType does not follow links, and linked audio is only missing if its target is.
+                    if try fileType(audio.resolvingSymlinksInPath()) != .typeRegular { add(.missingAudio, audio) }
                 } else {
                     // Retention and explicit audio removal preserve the artifact locator.
                     report.detachedCount += 1
@@ -91,8 +96,16 @@ public enum LibraryIntegrity {
         // Only inspect immediate session directories. A custom root can also
         // hold unrelated documents, so an audio extension alone is insufficient.
         let root = recordingsRoot.standardizedFileURL.resolvingSymlinksInPath()
-        let children = try fileType(root) == nil ? [] : FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        var children: [URL] = []
+        do {
+            // A root that does not exist yet is an empty library, not a problem.
+            if try fileType(root) != nil {
+                children = try FileManager.default.contentsOfDirectory(
+                    at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            }
+        } catch {
+            report.findings.append(Finding(kind: .unreadable, meetingID: nil, path: root.path))
+        }
         for child in children.sorted(by: { $0.path < $1.path }) {
             let folder = child.standardizedFileURL.resolvingSymlinksInPath()
             guard folders[folder.path] == nil else { continue }

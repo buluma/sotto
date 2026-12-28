@@ -232,7 +232,7 @@ sotto-cli history rename <id> --title "Q3 vendor notes" --json
 sotto-cli history favorite <id> --json
 ```
 
-`history integrity` checks saved meetings and immediate session folders under the configured recordings root. It treats detached audio separately and skips locked sessions, including unreadable recovery locks. Orphan findings are leads for manual inspection based on a valid Sotto manifest, recording metadata, a current track name or multiple legacy track names. It performs no repair or upload. Review local paths before sharing the report. For another Library, pass both `--database PATH` and `--meeting-recordings-directory PATH`.
+`history integrity` checks saved meetings and immediate session folders under the configured recordings root. It treats detached audio separately and skips locked sessions, including unreadable recovery locks. An unlocked meeting that shares audio with a locked session is still reported. A recordings root that exists but cannot be listed is an `unreadable` finding. Orphan findings are leads for manual inspection based on a valid Sotto manifest, recording metadata, a current track name or multiple legacy track names. It performs no repair or upload. Review local paths before sharing the report. For another Library, pass both `--database PATH` and `--meeting-recordings-directory PATH`.
 
 `history rename` matches the GUI: meeting rows change the meeting title; local file rows set a display `titleOverride` without renaming the source file. URL/podcast rows are rejected.
 
