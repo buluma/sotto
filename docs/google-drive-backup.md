@@ -42,6 +42,8 @@ Only completed Sotto v1 meeting snapshots visible under the connected app’s ex
 
 Restore does not recreate label assignments, meeting types, correction history, individual speaker spans, chat, favorites or prompt library links. It cannot recover excluded audio, verify that media will play, or restore a full database. Each audio file is limited to 64 GiB, each text or metadata file to 64 MiB and the manifest to 4 MiB. Only restore folders you trust. Checksums detect changes, not authorship.
 
+During a restore, files download into a hidden `.drive-restore-<UUID>` folder inside the recordings folder. It is removed when the restore finishes or fails. If Sotto is force-quit during a restore, the next launch removes the leftover, unless another running copy of Sotto is using it, another Mac created it, or it holds anything Sotto did not put there. Earlier versions used the folder that contains the recordings folder instead. Sotto does not remove those older leftovers. With Sotto closed, you can delete `.drive-restore-*` folders there yourself.
+
 New uploads include SHA-256 checksums of root payloads in the last-uploaded manifest. For older backups the preview warns that Drive checksums can verify each download but cannot prove the files came from the same revision. Duplicate managed filenames, missing required files, invalid records, checksum failures and conflicting Library IDs stop import. No local meeting or prompt result is overwritten. Cancel or retry from preview after interruption. Downloads stage privately and database insertion is transactional. A forced quit can leave an unreferenced staging or recording folder. Retrying uses a fresh folder and refuses an already committed meeting.
 
 ## Check background activity

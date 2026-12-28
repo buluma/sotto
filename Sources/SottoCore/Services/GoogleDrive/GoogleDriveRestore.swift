@@ -136,8 +136,9 @@ extension GoogleDriveBackupService {
         }
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let staging = root.deletingLastPathComponent().appendingPathComponent(".drive-restore-\(UUID())")
-        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let workspace = try DriveRestoreStaging(in: root)
+        defer { workspace.discard() }
+        let staging = workspace.payload
         var ownedFolder = staging
         var published = false
         defer { if !published { try? fm.removeItem(at: ownedFolder) } }
