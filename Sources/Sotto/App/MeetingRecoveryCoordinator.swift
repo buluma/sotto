@@ -6,9 +6,15 @@ import SottoViewModels
 @MainActor
 final class MeetingRecoveryCoordinator {
     private var currentActivity: BackgroundActivity?
+    /// A failed recovery or discard leaves its recordings pending, so the failure is over once none remain.
+    /// A failed discovery says nothing about the count and stays until the next check.
+    private var failureEndsWhenNonePending = false
     var activity: BackgroundActivity {
-        if let currentActivity { return currentActivity }
         let pending = settingsViewModel.pendingMeetingRecoveryCount
+        if let currentActivity {
+            let isResolvedFailure = currentActivity.phase == .failed && failureEndsWhenNonePending && pending == 0
+            if !isResolvedFailure { return currentActivity }
+        }
         return pending > 0
             ? BackgroundActivity(.blocked, "Awaiting review in Settings · \(pending).")
             : BackgroundActivity(.idle, "No pending recoveries.")
@@ -72,8 +78,9 @@ final class MeetingRecoveryCoordinator {
         do {
             let recoveries = try await recoveryService.discoverPendingRecoveries()
             settingsViewModel.refreshPendingMeetingRecoveries()
-            guard !recoveries.isEmpty else { currentActivity = nil; return }
-            currentActivity = BackgroundActivity(.blocked, "Awaiting review in Settings · \(recoveries.count).")
+            // Awaiting review is reported from the live pending count, which a stored count would outlive.
+            currentActivity = nil
+            guard !recoveries.isEmpty else { return }
             Telemetry.send(.meetingRecoveryDiscovered(
                 count: recoveries.count,
                 source: source,
@@ -81,7 +88,7 @@ final class MeetingRecoveryCoordinator {
             ))
             await presentMeetingRecoveryDialog(recoveries, recoveryService: recoveryService, source: source)
         } catch {
-            await presentMeetingRecoveryError(error.localizedDescription)
+            await presentMeetingRecoveryError(error.localizedDescription, failureEndsWhenNonePending: false)
         }
     }
 
@@ -252,8 +259,10 @@ final class MeetingRecoveryCoordinator {
 
     private func presentMeetingRecoveryError(
         _ message: String,
-        title: String = "Meeting Recovery Failed"
+        title: String = "Meeting Recovery Failed",
+        failureEndsWhenNonePending: Bool = true
     ) async {
+        self.failureEndsWhenNonePending = failureEndsWhenNonePending
         currentActivity = BackgroundActivity(.failed, "Recovery failed. Review interrupted recordings in Settings.")
         let alert = NSAlert()
         alert.alertStyle = .warning

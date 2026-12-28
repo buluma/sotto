@@ -142,10 +142,33 @@ final class MeetingAudioRetentionSweepCoordinatorTests: XCTestCase {
         await coordinator.sweepTask?.value
 
         XCTAssertEqual(coordinator.activity(for: .deleteAfterDays(7)).phase, .idle)
+        XCTAssertEqual(
+            coordinator.activity(for: .deleteAfterDays(7)).detail, "Last check removed audio from 1 meeting.")
         XCTAssertEqual(defaults.object(forKey: lastSweepKey) as? Date, sweepNow)
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
         let retained = try XCTUnwrap(repository.fetch(id: transcription.id))
         XCTAssertNil(retained.filePath)
+    }
+
+    func testSuccessfulSweepReportsQueuedOnceNextCheckIsDue() async {
+        let sweepNow = Date(timeIntervalSince1970: 4_000_000)
+        let clock = TestClock(sweepNow)
+        let coordinator = MeetingAudioRetentionSweepCoordinator(
+            defaults: makeDefaults(),
+            now: { clock.date },
+            minimumSweepInterval: 24 * 60 * 60
+        )
+        coordinator.scheduleForegroundSweepIfDue(
+            repository: RecordingTranscriptionRepository(), retention: .deleteAfterDays(7))
+        await coordinator.sweepTask?.value
+
+        clock.date = sweepNow.addingTimeInterval(24 * 60 * 60 - 1)
+        XCTAssertEqual(
+            coordinator.activity(for: .deleteAfterDays(7)),
+            BackgroundActivity(.idle, "Last check removed audio from 0 meetings."))
+
+        clock.date = sweepNow.addingTimeInterval(24 * 60 * 60)
+        XCTAssertEqual(coordinator.activity(for: .deleteAfterDays(7)).phase, .queued)
     }
 
     func testLaunchSweepWaitsForRecoveryAndUsesPostRecoveryClock() async {
@@ -277,6 +300,18 @@ private actor AsyncGate {
         isOpen = true
         continuation?.resume()
         continuation = nil
+    }
+}
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedDate: Date
+
+    init(_ date: Date) { storedDate = date }
+
+    var date: Date {
+        get { lock.withLock { storedDate } }
+        set { lock.withLock { storedDate = newValue } }
     }
 }
 
