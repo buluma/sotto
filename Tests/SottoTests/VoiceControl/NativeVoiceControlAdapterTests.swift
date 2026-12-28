@@ -1,8 +1,50 @@
 import XCTest
 import ApplicationServices
+import os
 @testable import SottoCore
 
 final class NativeVoiceControlAdapterTests: XCTestCase {
+    private actor TypedText {
+        private(set) var chunks: [[UInt16]] = []
+        func append(_ chunk: [UInt16]) { chunks.append(chunk) }
+        var text: String { String(decoding: chunks.flatMap { $0 }, as: UTF16.self) }
+    }
+
+    func testKeyboardFallbackTypesLongTextInOrder() async throws {
+        let typed = TypedText()
+        let text = "A dictated sentence that is longer than two keyboard event chunks."
+        let finished = try await NativeVoiceControlAdapter.typeChunks(
+            text, recipientIsCurrent: { true },
+            post: { await typed.append($0); return true })
+        XCTAssertTrue(finished)
+        let result = await typed.text
+        XCTAssertEqual(result, text)
+        let count = await typed.chunks.count
+        XCTAssertEqual(count, 4)
+    }
+
+    func testKeyboardFallbackChecksTheRecipientBeforeEveryChunk() async throws {
+        let typed = TypedText()
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let finished = try await NativeVoiceControlAdapter.typeChunks(
+            String(repeating: "a", count: 60),
+            recipientIsCurrent: { checks.withLock { $0 += 1; return $0 < 2 } },
+            post: { await typed.append($0); return true })
+        XCTAssertFalse(finished)
+        let count = await typed.chunks.count
+        XCTAssertEqual(count, 1, "Nothing may be typed after focus moves")
+    }
+
+    func testKeyboardFallbackStopsWhenDispatchRefuses() async throws {
+        let attempts = TypedText()
+        let finished = try await NativeVoiceControlAdapter.typeChunks(
+            String(repeating: "a", count: 60), recipientIsCurrent: { true },
+            post: { await attempts.append($0); return false })
+        XCTAssertFalse(finished)
+        let count = await attempts.chunks.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testAwaitingReturnsBeforeASlowTaskFinishes() async {
         let task = Task {
             try? await Task.sleep(for: .seconds(2))
