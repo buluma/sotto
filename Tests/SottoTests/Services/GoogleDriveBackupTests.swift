@@ -179,6 +179,34 @@ final class GoogleDriveBackupTests: XCTestCase {
         XCTAssertNotEqual(Set(edited.entries.map(\.candidate.revision)), Set(after.entries.map(\.candidate.revision)))
     }
 
+    func testReenablingPausedBackupScansOnTheNextPoll() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        try repository.save(meeting(folder: root))
+        let url = root.appendingPathComponent("queue.json")
+        let queue = GoogleDriveAutomaticBackup(queueURL: url)
+        let destination = GoogleDriveFolder(id: "folder", name: "Meetings")
+        let start = Date()
+        try await queue.enable(identity: testIdentity, destination: destination, now: start.addingTimeInterval(-60))
+        let initial = try await queue.poll(repository: repository, now: start)
+        XCTAssertTrue(initial.scanned)
+        let before = try await queue.status()
+
+        // Pausing through this instance would already clear its scan timer.
+        try await GoogleDriveAutomaticBackup(queueURL: url).setPaused(true)
+        let manifest = root.appendingPathComponent(MeetingArtifactStore.manifestFileName)
+        try Data("manifest only".utf8).write(to: manifest)
+        try await queue.enable(identity: testIdentity, destination: destination, now: start)
+
+        let resumed = try await queue.poll(repository: repository, now: start.addingTimeInterval(1))
+        XCTAssertTrue(resumed.scanned)
+        let after = try await queue.status()
+        XCTAssertEqual(after.configuration, before.configuration, "Re-enabling must keep the existing queue")
+        XCTAssertEqual(after.entries.map(\.id), before.entries.map(\.id))
+        XCTAssertNotEqual(after.entries.map(\.candidate.revision), before.entries.map(\.candidate.revision))
+    }
+
     func testAutomaticBackupDiscoveryFindsFinalizedMeetingsAndArtifactOnlyEdits() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
