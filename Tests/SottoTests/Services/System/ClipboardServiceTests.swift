@@ -226,6 +226,32 @@ final class ClipboardServiceTests: XCTestCase {
         try await waitForPasteboardString("original", on: pasteboard)
     }
 
+    func testPasteTextWithActionHoldsBackTheKeyButKeepsThePastedText() async throws {
+        for text in ["dictation", ""] {
+            let pasteboard = makeScratchPasteboard()
+            defer { pasteboard.releaseGlobally() }
+            var events: [String] = []
+            let service = ClipboardService(
+                pasteboard: pasteboard,
+                eventPosting: RecordingClipboardEventPosting(
+                    onPaste: { events.append("paste") },
+                    onKeystroke: { _ in events.append("key") }
+                ),
+                clipboardRestoreDelay: Self.shortRestoreDelay
+            )
+
+            let fired = try await service.pasteTextWithAction(
+                text, postPasteAction: .returnKey, restoresClipboard: false,
+                mayPressKey: {
+                    events.append("asked")
+                    return false
+                })
+
+            XCTAssertFalse(fired)
+            XCTAssertEqual(events, text.isEmpty ? ["asked"] : ["paste", "asked"])
+        }
+    }
+
     func testPasteTextWithActionCanLeavePastedTextOnClipboard() async throws {
         let pasteboard = makeScratchPasteboard()
         defer { pasteboard.releaseGlobally() }

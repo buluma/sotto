@@ -139,6 +139,12 @@ final class DictationFlowCoordinator {
         return "Some text was inserted, but the clipboard could not be updated."
     }
 
+    static func keyPressSkippedMessage(insertedText: Bool) -> String {
+        insertedText
+            ? "Text inserted. Return was not pressed because the focus changed."
+            : "Return was not pressed because the active app changed."
+    }
+
     /// Set after init; updated when dictation hotkey managers are recreated.
     var hotkeyManagers: [HotkeyManager] = []
     var onSyncHotkeyRecordingMode: ((FnKeyStateMachine.RecordingMode) -> Void)?
@@ -167,6 +173,7 @@ final class DictationFlowCoordinator {
     private let runtimePreferences: AppRuntimePreferencesProtocol
     private let permissionService: PermissionServiceProtocol
     private let focusedAppContextService: any FocusedAppContextProviding
+    private let keyboardFocusService: any KeyboardFocusProviding
     private let captionTiming: DictationProcessingLoadCaptionTiming
     /// The engine the next dictation will use. Drives the Cohere-specific
     /// "Optimizing…" warm-up caption. Defaults to the persisted selection, the
@@ -229,6 +236,9 @@ final class DictationFlowCoordinator {
     private var currentDictationInsertionStyle: DictationInsertionStyle = .sentence
     /// Ephemeral post-paste action from the text processing pipeline (e.g., simulate Return key).
     private var pendingPostPasteAction: KeyAction?
+    /// The app in front when dictation stopped. A dictation that is only a Return
+    /// trigger pastes nothing, so this is the only recipient it can be checked against.
+    private var pendingStopProcessID: pid_t?
     private var pendingInsertTimings: (operationID: String?, captureMs: Int?, transcribeMs: Int?)?
     /// Error from the most recent entitlements check failure, consumed by presentEntitlementsAlert effect.
     private var lastEntitlementsError: Error?
@@ -258,6 +268,7 @@ final class DictationFlowCoordinator {
         runtimePreferences: AppRuntimePreferencesProtocol,
         permissionService: PermissionServiceProtocol = PermissionService(),
         focusedAppContextService: any FocusedAppContextProviding = FocusedAppContextService(),
+        keyboardFocusService: any KeyboardFocusProviding = KeyboardFocusService(),
         captionTiming: DictationProcessingLoadCaptionTiming = .production,
         activeSpeechEngine: @escaping @MainActor () -> SpeechEnginePreference = { SpeechEnginePreference.current() },
         mediaPauseCoordinator: (any DictationMediaPauseCoordinating)? = nil,
@@ -283,6 +294,7 @@ final class DictationFlowCoordinator {
         self.runtimePreferences = runtimePreferences
         self.permissionService = permissionService
         self.focusedAppContextService = focusedAppContextService
+        self.keyboardFocusService = keyboardFocusService
         self.captionTiming = captionTiming
         self.activeSpeechEngine = activeSpeechEngine
         self.mediaPauseCoordinator = mediaPauseCoordinator ?? NoOpDictationMediaPauseCoordinator()
@@ -814,7 +826,9 @@ final class DictationFlowCoordinator {
             let transcript = dictation.cleanTranscript ?? dictation.rawTranscript
             let insertionStyle = currentDictationInsertionStyle
             let action = pendingPostPasteAction
+            let stopProcessID = pendingStopProcessID
             pendingPostPasteAction = nil
+            pendingStopProcessID = nil
             let transcriptHasText = !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let appendsTrailingSpace = !(
                 dictation.processingMode.usesDeterministicPipeline
@@ -862,10 +876,11 @@ final class DictationFlowCoordinator {
                     }
 
                     let pasteStartedAt = Date()
-                    try await self.performDictationInsert(
+                    let keyPressSkipped = try await self.performDictationInsert(
                         insertText: insertText,
                         transcript: transcript,
                         action: action,
+                        stopProcessID: stopProcessID,
                         keepDictationOnClipboard: keepDictationOnClipboard,
                         shouldStream: shouldStream
                     )
@@ -899,7 +914,16 @@ final class DictationFlowCoordinator {
 
                     guard self.stateMachine.generation == gen else { return }
                     self.dismissCaption(outcome: .success)
-                    self.sendEvent(.pasteSucceeded(generation: gen))
+                    if keyPressSkipped {
+                        self.dictationLog.notice("dictation_return_skipped gen=\(gen) reason=focus_changed")
+                        self.sendEvent(
+                            .pasteFailed(
+                                generation: gen,
+                                message: Self.keyPressSkippedMessage(insertedText: transcriptHasText)
+                            ))
+                    } else {
+                        self.sendEvent(.pasteSucceeded(generation: gen))
+                    }
                     if transcriptHasText {
                         self.onDictationDelivered?(transcript)
                     }
@@ -951,6 +975,7 @@ final class DictationFlowCoordinator {
             currentDictation = nil
             currentDictationInsertionStyle = .sentence
             pendingPostPasteAction = nil
+            pendingStopProcessID = nil
             pendingInsertTimings = nil
 
         // MARK: App integration
@@ -1432,6 +1457,7 @@ final class DictationFlowCoordinator {
                     "dictation_stop_requested mode=\(self.diagnosticRecordingMode(mode)) session=\(sessionID)"
                 )
                 let finishContext = self.focusedAppContextService.currentContext()
+                let stopProcessID = self.keyboardFocusService.frontmostProcessID()
                 await self.serviceSession.updateTelemetryAppCategory(
                     finishContext?.category,
                     sessionID: sessionID
@@ -1443,7 +1469,7 @@ final class DictationFlowCoordinator {
                 )
                 let result = try await self.serviceSession.stopRecording(sessionID: sessionID)
                 guard !Task.isCancelled else { return }
-                self.consumeDictationResult(result)
+                self.consumeDictationResult(result, stopProcessID: stopProcessID)
                 self.sendEvent(.transcriptionCompleted(generation: generation))
             } catch {
                 self.handleTranscriptionFailure(error, generation: generation, phase: "stop")
@@ -1456,6 +1482,7 @@ final class DictationFlowCoordinator {
             do {
                 let sessionID = self.serviceSession.currentSessionID
                 let finishContext = self.focusedAppContextService.currentContext()
+                let stopProcessID = self.keyboardFocusService.frontmostProcessID()
                 await self.serviceSession.updateTelemetryAppCategory(
                     finishContext?.category,
                     sessionID: sessionID
@@ -1467,7 +1494,7 @@ final class DictationFlowCoordinator {
                 )
                 let result = try await self.serviceSession.undoCancel()
                 guard !Task.isCancelled else { return }
-                self.consumeDictationResult(result)
+                self.consumeDictationResult(result, stopProcessID: stopProcessID)
                 Telemetry.send(.dictationUndoUsed)
                 self.sendEvent(.transcriptionCompleted(generation: generation))
             } catch {
@@ -1476,10 +1503,11 @@ final class DictationFlowCoordinator {
         }
     }
 
-    private func consumeDictationResult(_ result: DictationResult) {
+    private func consumeDictationResult(_ result: DictationResult, stopProcessID: pid_t?) {
         currentDictation = result.dictation
         currentDictationInsertionStyle = result.insertionStyle
         pendingPostPasteAction = result.postPasteAction
+        pendingStopProcessID = stopProcessID
         pendingInsertTimings = (
             operationID: result.operationID,
             captureMs: result.captureMs,
@@ -1487,28 +1515,61 @@ final class DictationFlowCoordinator {
         )
     }
 
+    /// Asks whether the key press would still land where the dictation went.
+    @MainActor
+    private final class KeyPressCheck {
+        private let service: any KeyboardFocusProviding
+        private let expected: KeyboardFocus?
+        private(set) var skipped = false
+
+        init(service: any KeyboardFocusProviding, expected: KeyboardFocus?) {
+            self.service = service
+            self.expected = expected
+        }
+
+        func mayPressKey() async -> Bool {
+            let current = await service.currentFocus()
+            skipped = !(expected?.isUnchanged(in: current) ?? false)
+            return !skipped
+        }
+    }
+
+    /// Returns true if the text went in but the action key was held back because the focus changed.
     private func performDictationInsert(
         insertText: String,
         transcript: String,
         action: KeyAction?,
+        stopProcessID: pid_t?,
         keepDictationOnClipboard: Bool,
         shouldStream: Bool
-    ) async throws {
+    ) async throws -> Bool {
+        var expectedFocus: KeyboardFocus?
+        if action != nil {
+            if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                expectedFocus = stopProcessID.map { KeyboardFocus(processID: $0) }
+            } else {
+                expectedFocus = await keyboardFocusService.currentFocus()
+                if Task.isCancelled { return false }
+            }
+        }
+        let keyPress = KeyPressCheck(service: keyboardFocusService, expected: expectedFocus)
+
         if shouldStream {
             do {
                 try await streamingInserter.insert(insertText)
-                if Task.isCancelled { return }
+                if Task.isCancelled { return false }
                 if keepDictationOnClipboard {
                     _ = await clipboardService.copyToClipboard(insertText)
                 }
                 if let action {
                     try? await Task.sleep(for: .milliseconds(200))
-                    if Task.isCancelled { return }
+                    if Task.isCancelled { return false }
                     do {
                         let keystrokeFired = try await clipboardService.pasteTextWithAction(
                             "",
                             postPasteAction: action,
-                            restoresClipboard: true
+                            restoresClipboard: true,
+                            mayPressKey: { await keyPress.mayPressKey() }
                         )
                         if keystrokeFired {
                             Telemetry.send(.keystrokeSnippetFired(action: action.rawValue))
@@ -1519,7 +1580,7 @@ final class DictationFlowCoordinator {
                         throw StreamingCursorError.partialInsert
                     }
                 }
-                return
+                return keyPress.skipped
             } catch let error as StreamingCursorError
                 where error == .eventSourceUnavailable || error == .eventCreationFailed
             {
@@ -1531,7 +1592,8 @@ final class DictationFlowCoordinator {
             let keystrokeFired = try await clipboardService.pasteTextWithAction(
                 transcript,
                 postPasteAction: action,
-                restoresClipboard: !keepDictationOnClipboard
+                restoresClipboard: !keepDictationOnClipboard,
+                mayPressKey: { await keyPress.mayPressKey() }
             )
             if keystrokeFired {
                 Telemetry.send(.keystrokeSnippetFired(action: action.rawValue))
@@ -1542,6 +1604,7 @@ final class DictationFlowCoordinator {
                 restoresClipboard: !keepDictationOnClipboard
             )
         }
+        return keyPress.skipped
     }
 
     private func emitDictationInsertIfPossible(pasteStartedAt: Date) {

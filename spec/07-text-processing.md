@@ -48,6 +48,7 @@ If the user's text ends with an enabled action-snippet trigger, the trigger is s
 - Voice Return can inject multiple configured trigger phrases for the same Return action.
 - Extraction happens before normal snippet expansion so a plain snippet cannot consume or rewrite the action trigger.
 - Raw mode skips the full clean pipeline, but still performs this terminal action extraction so Voice Return works in both Raw and Clean.
+- Return is pressed only if the focus is still where the text went: the same app and, when the app exposes it, the same text field, or else the same window. A dictation that is only the trigger is compared with the app that was in front when dictation stopped. Otherwise the text stays, Return is skipped and the overlay says so.
 
 ### Step 4: Snippet Expansion
 

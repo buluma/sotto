@@ -9,6 +9,7 @@ public actor MockClipboardService: ClipboardServiceProtocol {
         public let lastPostPasteAction: KeyAction?
         public let lastRestoresClipboard: Bool?
         public let pasteCallCount: Int
+        public let pressedKeys: [KeyAction]
     }
 
     public var lastPastedText: String?
@@ -17,6 +18,7 @@ public actor MockClipboardService: ClipboardServiceProtocol {
     public var lastPostPasteAction: KeyAction?
     public var lastRestoresClipboard: Bool?
     public var pasteCallCount = 0
+    public var pressedKeys: [KeyAction] = []
     private var pasteError: Error?
     private var pasteDelayMs: UInt64 = 0
     private var copySucceeds = true
@@ -30,7 +32,8 @@ public actor MockClipboardService: ClipboardServiceProtocol {
             lastCopiedText: lastCopiedText,
             lastPostPasteAction: lastPostPasteAction,
             lastRestoresClipboard: lastRestoresClipboard,
-            pasteCallCount: pasteCallCount
+            pasteCallCount: pasteCallCount,
+            pressedKeys: pressedKeys
         )
     }
 
@@ -52,13 +55,19 @@ public actor MockClipboardService: ClipboardServiceProtocol {
     }
 
     public func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?) async throws -> Bool {
-        try await pasteTextWithAction(text, postPasteAction: postPasteAction, restoresClipboard: true)
+        try await pasteTextWithAction(
+            text, postPasteAction: postPasteAction, restoresClipboard: true, mayPressKey: { true })
     }
 
-    public func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool) async throws -> Bool {
+    public func pasteTextWithAction(
+        _ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool,
+        mayPressKey: @escaping @MainActor @Sendable () async -> Bool
+    ) async throws -> Bool {
         lastPostPasteAction = postPasteAction
         try await pasteText(text, restoresClipboard: restoresClipboard)
-        return postPasteAction != nil
+        guard let postPasteAction, await mayPressKey() else { return false }
+        pressedKeys.append(postPasteAction)
+        return true
     }
 
     public func copyToClipboard(_ text: String) async -> Bool {
