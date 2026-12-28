@@ -65,6 +65,7 @@ public actor MeetingDriveBackupPreparer {
     static let retainedNames = [
         "meeting-playback.m4a", "microphone-raw.m4a", "system-raw.m4a",
         "microphone-cleaned.m4a", "microphone.m4a", "system.m4a",
+        MeetingArtifactAudioFileNames.legacyPlayback,
         "meeting-recording-metadata.json",
     ]
 

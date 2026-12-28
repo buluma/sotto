@@ -792,9 +792,14 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
             // classification even when the transcription row is unchanged.
             let manifestDate = (try? manifest?.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? .distantPast
+            // Earlier backups left meeting.m4a out. Marking only those meetings queues
+            // them once more without changing the revision of any other meeting.
+            let hasLegacyPlayback = audioPath.map { ($0 as NSString).lastPathComponent }
+                == MeetingArtifactAudioFileNames.legacyPlayback
             return GoogleDriveAutomaticBackup.Candidate(
                 id: id, title: title,
-                revision: "\(updatedAt.timeIntervalSinceReferenceDate)|\(manifestDate.timeIntervalSinceReferenceDate)",
+                revision: "\(updatedAt.timeIntervalSinceReferenceDate)|\(manifestDate.timeIntervalSinceReferenceDate)"
+                    + (hasLegacyPlayback ? "|legacy-playback" : ""),
                 changedAt: max(updatedAt, manifestDate))
         }
     }
