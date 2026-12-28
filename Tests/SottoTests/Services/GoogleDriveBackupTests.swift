@@ -1115,6 +1115,147 @@ final class GoogleDriveBackupTests: XCTestCase {
         }
     }
 
+    func testRestoreRoundTripKeepsLegacyPlaybackAudio() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let playback = Data("legacy playback".utf8)
+        let url = root.appendingPathComponent("meeting.m4a")
+        try playback.write(to: url)
+        var row = meeting(folder: root)
+        row.filePath = url.path
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([source(row)])
+        XCTAssertTrue(snapshots[0].files.contains { $0.relativePath == "meeting.m4a" })
+        let transport = DriveStubTransport()
+        try await transport.serve(snapshots[0])
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        XCTAssertTrue(preview.files.contains("meeting.m4a"))
+        XCTAssertFalse(preview.playbackNotBackedUp)
+        try await service.restore(preview, repository: repository, root: root.appendingPathComponent("library"))
+        let path = try XCTUnwrap(repository.fetch(id: row.id)?.filePath)
+        XCTAssertEqual(URL(fileURLWithPath: path).lastPathComponent, "meeting.m4a")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), playback)
+
+        // The checksum list names the file, so a missing or altered copy is damage.
+        try await transport.serve(snapshots[0], excluding: "meeting.m4a")
+        await assertPreviewRejected(service, "A lost legacy playback file was accepted")
+        try await transport.serve(snapshots[0])
+        await transport.change("meeting.m4a")
+        await assertPreviewRejected(service, "An altered legacy playback file was accepted")
+        await preparer.cleanup(snapshots)
+    }
+
+    func testRestoreAcceptsOlderBackupMadeWithoutLegacyPlaybackAudio() async throws {
+        for withoutChecksums in [false, true] {
+            let root = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let microphone = Data("raw microphone".utf8)
+            try microphone.write(to: root.appendingPathComponent("microphone.m4a"))
+            // Older versions named meeting.m4a in the manifest but never copied it.
+            // Leaving the file out of the source folder produces the same backup.
+            var row = meeting(folder: root)
+            row.filePath = root.appendingPathComponent("meeting.m4a").path
+            let preparer = MeetingDriveBackupPreparer()
+            let snapshots = try await preparer.prepare([source(row)])
+            let transport = DriveStubTransport()
+            try await transport.serve(snapshots[0], legacy: withoutChecksums)
+            let service = GoogleDriveBackupService(
+                account: try connectedAccount(transport: transport), transport: transport)
+            let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+            let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+            XCTAssertTrue(preview.playbackNotBackedUp)
+            XCTAssertFalse(preview.files.contains("meeting.m4a"))
+            try await service.restore(preview, repository: repository, root: root.appendingPathComponent("library"))
+            let saved = try XCTUnwrap(repository.fetch(id: row.id))
+            XCTAssertNil(saved.filePath)
+            XCTAssertEqual(saved.cleanTranscript, row.cleanTranscript)
+            let folder = URL(fileURLWithPath: try XCTUnwrap(saved.meetingArtifactFolderPath))
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("microphone.m4a")), microphone)
+
+            // The exception covers only the playback file those versions left out.
+            try await transport.serve(snapshots[0], excluding: "microphone.m4a", legacy: withoutChecksums)
+            await assertPreviewRejected(service, "A lost microphone track was accepted")
+            await preparer.cleanup(snapshots)
+        }
+    }
+
+    func testRestoreRejectsBackupMissingCurrentPlaybackAudio() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var row = meeting(folder: root)
+        row.filePath = root.appendingPathComponent("meeting-playback.m4a").path
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([source(row)])
+        let transport = DriveStubTransport()
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        for withoutChecksums in [false, true] {
+            try await transport.serve(snapshots[0], legacy: withoutChecksums)
+            await assertPreviewRejected(service, "A backup without its playback file was accepted")
+        }
+        await preparer.cleanup(snapshots)
+    }
+
+    func testOnlyMeetingsWithLegacyPlaybackAreBackedUpAgain() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        var rows: [String: Transcription] = [:]
+        for name in ["meeting.m4a", "meeting-playback.m4a"] {
+            let folder = root.appendingPathComponent(name + "-session")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("audio".utf8).write(to: folder.appendingPathComponent(name))
+            var row = meeting(folder: folder)
+            row.filePath = folder.appendingPathComponent(name).path
+            try repository.save(row)
+            rows[name] = try XCTUnwrap(repository.fetch(id: row.id))
+        }
+        let account = try connectedAccount(transport: DriveStubTransport())
+        let uploader = DriveViewModelService()
+        let queueURL = root.appendingPathComponent("queue.json")
+        let queue = GoogleDriveAutomaticBackup(queueURL: queueURL, account: account, uploader: uploader)
+        let now = Date()
+        try await queue.enable(
+            identity: testIdentity, destination: .init(id: "folder", name: "Meetings"), now: now.addingTimeInterval(-60))
+        // Receipts from a version that did not copy meeting.m4a.
+        try await queue.discover(rows.values.map {
+            .init(id: $0.id, title: $0.fileName,
+                revision: "\($0.updatedAt.timeIntervalSinceReferenceDate)|\(Date.distantPast.timeIntervalSinceReferenceDate)",
+                changedAt: $0.updatedAt)
+        })
+        let sources = Dictionary(uniqueKeysWithValues: rows.values.map { ($0.id, source($0)) })
+        for _ in rows { _ = try await queue.uploadNext(now: now) { sources[$0] } }
+        let before = try await queue.status()
+        XCTAssertEqual(before.entries.map(\.phase), [.uploaded, .uploaded])
+
+        let updated = GoogleDriveAutomaticBackup(queueURL: queueURL, account: account, uploader: uploader)
+        _ = try await updated.poll(repository: repository, now: now)
+        let after = try await updated.status()
+        XCTAssertEqual(after.records[try XCTUnwrap(rows["meeting.m4a"]?.id)]?.phase, .pending)
+        XCTAssertEqual(after.records[try XCTUnwrap(rows["meeting-playback.m4a"]?.id)]?.phase, .uploaded)
+
+        // One new upload settles it; later scans must not queue the meeting again.
+        _ = try await updated.uploadNext(now: now) { sources[$0] }
+        let rescanned = try await updated.poll(repository: repository, now: now.addingTimeInterval(61))
+        XCTAssertTrue(rescanned.scanned)
+        XCTAssertFalse(rescanned.hasWork)
+        let calls = await uploader.calls
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls.last, rows["meeting.m4a"]?.id)
+    }
+
+    private func assertPreviewRejected(
+        _ service: GoogleDriveBackupService, _ message: String, line: UInt = #line
+    ) async {
+        do {
+            _ = try await service.previewRestore(folder: "backup", identity: testIdentity)
+            XCTFail(message, line: line)
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("incomplete, damaged or changed"), line: line)
+        }
+    }
+
     func testRestoreRollsBackWhenPromptIDAlreadyExists() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1274,6 +1415,7 @@ private actor DriveStubTransport: GoogleDriveTransport {
         }
     }
     func changeTranscript() { remote["transcript.json"]?.append(32) }
+    func change(_ name: String) { remote[name]?.append(32) }
     func breakDownload(interrupt: Bool) { interruptDownload = interrupt }
 
     var requestCount = 0

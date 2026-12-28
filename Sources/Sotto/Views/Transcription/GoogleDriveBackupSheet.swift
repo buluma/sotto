@@ -117,6 +117,10 @@ struct GoogleDriveBackupSheet: View {
                         Text("Older backup. File integrity can be checked, but files may come from different revisions.")
                             .foregroundStyle(.secondary)
                     }
+                    if preview.playbackNotBackedUp {
+                        Text("The playback recording (meeting.m4a) was not included in this backup. The meeting will be restored without playback. If the recording is still on a Mac, back the meeting up again there first.")
+                            .foregroundStyle(.secondary)
+                    }
                     Text("Restores saved text, notes, prompt results and listed audio. Labels and correction history are excluded. Local retention applies. Automatic backup may upload the restored meeting and replace the Drive copy.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Restore to Library") { model.restore(into: library) }.sottoAction(.primary)

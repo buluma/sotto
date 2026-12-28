@@ -10,6 +10,8 @@ public struct DriveRestorePreview: Sendable {
     public var files: [String] { items.map(\.name) }
     public var bytes: Int64 { items.reduce(0) { $0 + $1.length } }
     public let legacy: Bool
+    /// The meeting has a playback recording that the version that made this backup did not upload.
+    public let playbackNotBackedUp: Bool
     fileprivate let manifest: MeetingArtifactManifest
     fileprivate let items: [DriveRestoreFile]
 }
@@ -76,7 +78,15 @@ extension GoogleDriveBackupService {
             guard names.contains(name) else { throw Self.invalidBackup }
             required.insert(name)
         }
-        try require(paths.playbackAudioPath, names: ["meeting-playback.m4a"])
+        // Versions that did not upload meeting.m4a still named it in the manifest. Checksum
+        // lists from those versions omit it, and backups without a list all predate its upload.
+        // A listed file that is missing or altered is still damage.
+        let legacyPlayback = MeetingArtifactAudioFileNames.legacyPlayback
+        let playbackNotBackedUp = inventory?[legacyPlayback] == nil
+            && paths.playbackAudioPath.map { ($0 as NSString).lastPathComponent } == legacyPlayback
+        if !playbackNotBackedUp {
+            try require(paths.playbackAudioPath, names: ["meeting-playback.m4a", legacyPlayback])
+        }
         try require(paths.rawMicrophoneAudioPath, names: ["microphone-raw.m4a", "microphone.m4a"])
         try require(paths.rawSystemAudioPath, names: ["system-raw.m4a", "system.m4a"])
         try require(paths.cleanedMicrophoneAudioPath, names: ["microphone-cleaned.m4a"])
@@ -91,7 +101,8 @@ extension GoogleDriveBackupService {
         guard required.isSubset(of: items.keys), !required.contains("manifest.json") else { throw Self.invalidBackup }
         required.insert("manifest.json")
         return DriveRestorePreview(
-            folder: folder, identity: identity, legacy: inventory == nil, manifest: manifest,
+            folder: folder, identity: identity, legacy: inventory == nil, playbackNotBackedUp: playbackNotBackedUp,
+            manifest: manifest,
             items: required.sorted().compactMap { items[$0] })
     }
 
@@ -168,8 +179,10 @@ extension GoogleDriveBackupService {
 
         // Never resolve a remote path locally. Regenerate derived views from the decoded data.
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let playback = preview.manifest.files.playbackAudioPath != nil
-            ? folder.appendingPathComponent("meeting-playback.m4a").path : nil
+        // Preview accepted only allowlisted playback names, so the last component is safe to reuse.
+        let playback = preview.playbackNotBackedUp ? nil : preview.manifest.files.playbackAudioPath.map {
+            folder.appendingPathComponent(($0 as NSString).lastPathComponent).path
+        }
         let row = Transcription(
             id: preview.id, createdAt: preview.date, fileName: preview.title, filePath: playback,
             meetingArtifactFolderPath: folder.path, durationMs: transcript.durationMs,
