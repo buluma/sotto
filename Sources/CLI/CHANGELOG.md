@@ -8,11 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and the C
 
 ## Unreleased
 
-- Fixed: `history integrity` no longer reports shared or misplaced audio for locked sessions, and no longer reports audio behind a working symlink as `missingAudio`. A recordings root that cannot be listed is now an `unreadable` finding with exit code 0 instead of a failed scan with exit code 1. JSON fields and finding kinds are unchanged.
-
 ## [7.0.0] — 2026-12-13 (bundled with Sotto 0.3.0)
 
 - Fixed: a standalone `sotto-cli` now uses the meeting recordings folder chosen in the app. Previously `history clear-meeting-audio` used the default folder when a custom one was set and could report success without removing anything.
+- Fixed: `history integrity` no longer reports shared or misplaced audio for locked sessions, and no longer reports audio behind a working symlink as `missingAudio`. A recordings root that cannot be listed is now an `unreadable` finding with exit code 0 instead of a failed scan with exit code 1. JSON fields and finding kinds are unchanged.
 - Added `history integrity [--json]` to inspect meeting audio, manifests, conflicts and orphaned sessions without repairs or uploads.
 - `history clear-meeting-audio` uses the same file selection as the Settings preview and rechecks file identity before removal. Its flags and confirmation behavior are unchanged.
 - `history clear-meeting-audio` records bulk cleanup results in local retention history. Command output and exit codes are unchanged.

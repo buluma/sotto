@@ -9,7 +9,11 @@ public protocol ClipboardServiceProtocol: Sendable {
     /// Paste text then simulate a keystroke. Returns `true` if the keystroke was actually fired.
     func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?) async throws -> Bool
     /// Paste text then simulate a keystroke. Returns `true` if the keystroke was actually fired.
-    func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool) async throws -> Bool
+    /// `mayPressKey` is asked right before the keystroke; `false` skips it and leaves the pasted text.
+    func pasteTextWithAction(
+        _ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool,
+        mayPressKey: @escaping @MainActor @Sendable () async -> Bool
+    ) async throws -> Bool
     @discardableResult
     func copyToClipboard(_ text: String) async -> Bool
 }
@@ -326,7 +330,10 @@ public final class ClipboardService: ClipboardServiceProtocol {
     }
 
     @discardableResult
-    public func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool) async throws -> Bool {
+    public func pasteTextWithAction(
+        _ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool,
+        mayPressKey: @escaping @MainActor @Sendable () async -> Bool = { true }
+    ) async throws -> Bool {
         guard let action = postPasteAction else {
             try await pasteText(text, restoresClipboard: restoresClipboard)
             return false
@@ -334,6 +341,8 @@ public final class ClipboardService: ClipboardServiceProtocol {
 
         // If text is empty (trigger was entire dictation), skip paste — just fire keystroke
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard await mayPressKey() else { return false }
+            try Task.checkCancellation()
             try eventPosting.simulateKeystroke(action.keyCode)
             return true
         }
@@ -346,6 +355,8 @@ public final class ClipboardService: ClipboardServiceProtocol {
         // so cancellation during the 200ms delay doesn't surface as a paste failure.
         do {
             try await Task.sleep(for: .milliseconds(200))
+            guard await mayPressKey() else { return false }
+            try Task.checkCancellation()
             try eventPosting.simulateKeystroke(action.keyCode)
             return true
         } catch is CancellationError {

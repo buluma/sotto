@@ -625,7 +625,10 @@ final class MockTransformsClipboardService: ClipboardServiceProtocol, @unchecked
         false
     }
 
-    func pasteTextWithAction(_ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool) async throws -> Bool {
+    func pasteTextWithAction(
+        _ text: String, postPasteAction: KeyAction?, restoresClipboard: Bool,
+        mayPressKey: @escaping @MainActor @Sendable () async -> Bool
+    ) async throws -> Bool {
         false
     }
 

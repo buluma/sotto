@@ -18,6 +18,7 @@ Use the protocol for the surface you need and inject the concrete service from t
 - `AccessibilityService.swift` -- selected-text reads through Accessibility attributes, parameterized strings, or a selected range in the full value.
 - `SelectionCaptureService.swift` and `SelectionReplacementService.swift` -- Accessibility-backed capture/replacement with clipboard fallback and restoration.
 - `FrontmostApplicationProvider.swift` -- injectable frontmost-app metadata for meeting start context.
+- `KeyboardFocusService.swift` -- the app, field and window that would receive a simulated key press, compared before Voice Return presses Return.
 - `FocusedAppContextService.swift` -- frontmost app metadata for contextual transforms.
 - `SystemMediaController.swift` -- media pause/resume bridge used before dictation capture.
 - `LaunchAtLoginService.swift` -- launch-at-login integration.

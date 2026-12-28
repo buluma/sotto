@@ -585,6 +585,83 @@ final class DictationFlowCoordinatorLoadCaptionTests: XCTestCase {
         XCTAssertEqual(retainedClipboard.pasteCallCount, 0)
     }
 
+    func testVoiceReturnPressesReturnWhenFocusIsUnchanged() async throws {
+        for streaming in [false, true] {
+            let harness = try makeVoiceReturnHarness(streaming: streaming, focus: FakeKeyboardFocus([.init(processID: 1)]))
+
+            try await harness.startAndStop()
+            let pressed = await waitUntilAsync { await harness.clipboard.snapshot().pressedKeys == [.returnKey] }
+
+            XCTAssertTrue(pressed, "streaming: \(streaming)")
+            let succeeded = await waitUntil { harness.coordinator.flowStateForTesting == .finishing(outcome: .success) }
+            XCTAssertTrue(succeeded, "streaming: \(streaming)")
+        }
+    }
+
+    func testVoiceReturnIsSkippedWhenAnotherAppComesForward() async throws {
+        for streaming in [false, true] {
+            let focus = FakeKeyboardFocus([.init(processID: 1), .init(processID: 2)])
+            let harness = try makeVoiceReturnHarness(streaming: streaming, focus: focus)
+            var delivered: [String] = []
+            harness.coordinator.onDictationDelivered = { delivered.append($0) }
+
+            try await harness.startAndStop()
+            let reported = await waitUntil {
+                harness.coordinator.flowStateForTesting
+                    == .finishing(
+                        outcome: .pasteFailedCopied(
+                            "Text inserted. Return was not pressed because the focus changed."))
+            }
+
+            XCTAssertTrue(reported, "streaming: \(streaming)")
+            let clipboard = await harness.clipboard.snapshot()
+            XCTAssertEqual(clipboard.pressedKeys, [], "streaming: \(streaming)")
+            XCTAssertEqual(
+                streaming ? harness.streamingInserter.snapshot() : clipboard.pastedTexts, ["git status"])
+            XCTAssertEqual(delivered, ["git status"], "The text itself was delivered")
+        }
+    }
+
+    func testVoiceReturnAloneIsCheckedAgainstTheAppWhereDictationStopped() async throws {
+        for (frontmost, keys) in [(pid_t(1), [KeyAction.returnKey]), (2, [])] {
+            let focus = FakeKeyboardFocus([.init(processID: frontmost)], stoppedIn: 1)
+            let harness = try makeVoiceReturnHarness(text: "press return", streaming: false, focus: focus)
+
+            try await harness.startAndStop()
+            let finished = await waitUntil {
+                harness.coordinator.flowStateForTesting
+                    == .finishing(
+                        outcome: frontmost == 1
+                            ? .success
+                            : .pasteFailedCopied("Return was not pressed because the active app changed."))
+                    && focus.readCount == 1
+            }
+
+            XCTAssertTrue(finished, "frontmost: \(frontmost)")
+            let settled = await waitUntilAsync { await harness.clipboard.snapshot().pressedKeys == keys }
+            XCTAssertTrue(settled, "frontmost: \(frontmost)")
+        }
+    }
+
+    func testDictationWithoutTriggerDoesNotReadFocus() async throws {
+        let focus = FakeKeyboardFocus([.init(processID: 1)])
+        let harness = try makeVoiceReturnHarness(text: "git status", streaming: false, focus: focus)
+
+        try await harness.startAndStop()
+        let pasted = await waitUntilAsync { await harness.clipboard.snapshot().lastPastedText != nil }
+
+        XCTAssertTrue(pasted)
+        XCTAssertEqual(focus.readCount, 0)
+    }
+
+    private func makeVoiceReturnHarness(
+        text: String = "git status press return", streaming: Bool, focus: FakeKeyboardFocus
+    ) throws -> Harness {
+        try makeHarness(
+            isReady: true, transcribeDelayMs: 5, transcribeText: text, streamingCursorEnabled: streaming,
+            voiceReturnTriggers: ["press return"], keyboardFocus: focus)
+    }
+
     private func makeHarness(
         isReady: Bool,
         transcribeDelayMs: UInt64,
@@ -600,7 +677,9 @@ final class DictationFlowCoordinatorLoadCaptionTests: XCTestCase {
         streamingCursorEnabled: Bool = false,
         shouldReduceMotion: Bool = false,
         inputSourceAllowsStreaming: Bool = true,
-        streamingInserter: RecordingStreamingInserter? = nil
+        streamingInserter: RecordingStreamingInserter? = nil,
+        voiceReturnTriggers: [String] = [],
+        keyboardFocus: FakeKeyboardFocus = FakeKeyboardFocus([.init(processID: 1)])
     ) throws -> Harness {
         let telemetry = LoadCaptionTelemetrySpy()
         Telemetry.configure(telemetry)
@@ -637,6 +716,7 @@ final class DictationFlowCoordinatorLoadCaptionTests: XCTestCase {
             audioProcessor: audio,
             sttTranscriber: stt,
             dictationRepo: repo,
+            voiceReturnTriggers: { voiceReturnTriggers },
             processingMode: { processingMode },
             dictationInsertionStyle: { preferences.dictationInsertionStyle },
             markFirstDictationCompleted: {
@@ -669,6 +749,7 @@ final class DictationFlowCoordinatorLoadCaptionTests: XCTestCase {
             sttRuntime: stt,
             runtimePreferences: preferences,
             permissionService: MockPermissionService(),
+            keyboardFocusService: keyboardFocus,
             captionTiming: timing ?? self.timing,
             activeSpeechEngine: { engine },
             overlayControllerFactory: { SpyDictationOverlayController(viewModel: $0) },
@@ -745,6 +826,31 @@ final class DictationFlowCoordinatorLoadCaptionTests: XCTestCase {
                 try? await Task.sleep(for: .milliseconds(5))
             }
             return condition()
+        }
+    }
+}
+
+/// Returns the given focus reads in order, then repeats the last one.
+private final class FakeKeyboardFocus: KeyboardFocusProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let reads: [KeyboardFocus]
+    private let stoppedIn: pid_t
+    private var count = 0
+
+    init(_ reads: [KeyboardFocus], stoppedIn: pid_t = 1) {
+        self.reads = reads
+        self.stoppedIn = stoppedIn
+    }
+
+    var readCount: Int { lock.withLock { count } }
+
+    @MainActor
+    func frontmostProcessID() -> pid_t? { stoppedIn }
+
+    func currentFocus() async -> KeyboardFocus? {
+        lock.withLock {
+            defer { count += 1 }
+            return reads[min(count, reads.count - 1)]
         }
     }
 }
