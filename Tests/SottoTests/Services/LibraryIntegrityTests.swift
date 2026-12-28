@@ -84,4 +84,120 @@ final class LibraryIntegrityTests: XCTestCase {
             databasePath: root.appendingPathComponent("missing.db").path, recordingsRoot: root))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
+
+    func testLockedFolderSharedByMeetingsReportsNothing() throws {
+        let library = try makeLibrary()
+        let locked = try library.session("locked")
+        let other = try library.session("other")
+        try Data("lock".utf8).write(to: MeetingRecordingLockFileStore.lockFileURL(for: locked))
+        try library.addMeeting(folder: locked, audio: locked.appendingPathComponent("meeting.m4a"))
+        try library.addMeeting(folder: locked, audio: locked.appendingPathComponent("meeting.m4a"))
+        try library.addMeeting(folder: locked, audio: other.appendingPathComponent("meeting.m4a"))
+
+        let report = try library.check()
+
+        XCTAssertEqual(report.findings, [])
+        XCTAssertEqual(report.protectedCount, 1)
+    }
+
+    func testUnlockedMeetingStillReportsAudioItSharesWithLockedSession() throws {
+        let library = try makeLibrary()
+        let locked = try library.session("locked")
+        let open = try library.session("open")
+        let audio = locked.appendingPathComponent("meeting.m4a")
+        try Data([1]).write(to: audio)
+        try Data("lock".utf8).write(to: MeetingRecordingLockFileStore.lockFileURL(for: locked))
+        try library.addMeeting(folder: locked, audio: audio)
+        let unlocked = try library.addMeeting(folder: open, audio: audio)
+
+        let report = try library.check()
+
+        XCTAssertEqual(report.findings.map(\.kind), [.sharedAudio, .audioOutsideFolder, .missingManifest])
+        XCTAssertEqual(Set(report.findings.map(\.meetingID)), [unlocked])
+        XCTAssertEqual(report.protectedCount, 1)
+    }
+
+    func testSymlinkedAudioIsMissingOnlyWhenItsTargetIsMissing() throws {
+        let library = try makeLibrary()
+        let target = library.base.appendingPathComponent("target.m4a")
+        try Data([1]).write(to: target)
+        let linked = try library.session("linked").appendingPathComponent("meeting.m4a")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: target)
+        let dangling = try library.session("dangling").appendingPathComponent("meeting.m4a")
+        try FileManager.default.createSymbolicLink(
+            at: dangling, withDestinationURL: library.base.appendingPathComponent("gone.m4a"))
+        try library.addMeeting(folder: linked.deletingLastPathComponent(), audio: linked)
+        let missing = try library.addMeeting(folder: dangling.deletingLastPathComponent(), audio: dangling)
+
+        let report = try library.check()
+
+        XCTAssertEqual(report.findings.filter { $0.kind == .missingAudio }.map(\.meetingID), [missing])
+    }
+
+    func testRecordingsRootThatIsAFileIsReportedAsUnreadable() throws {
+        let library = try makeLibrary()
+        try FileManager.default.removeItem(at: library.root)
+        try Data([1]).write(to: library.root)
+
+        try assertOnlyUnreadableRoot(library)
+    }
+
+    func testRecordingsRootWithoutReadPermissionIsReportedAsUnreadable() throws {
+        let library = try makeLibrary()
+        let path = library.root.path
+        // Runs before makeLibrary's removal, which needs the permission back.
+        addTeardownBlock {
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+
+        try assertOnlyUnreadableRoot(library)
+    }
+
+    private func assertOnlyUnreadableRoot(
+        _ library: TestLibrary, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let report = try library.check()
+        XCTAssertEqual(report.findings.map(\.kind), [.unreadable], file: file, line: line)
+        XCTAssertEqual(
+            report.findings.map(\.path), [library.root.standardizedFileURL.resolvingSymlinksInPath().path],
+            file: file, line: line)
+        XCTAssertEqual(report.findings.compactMap(\.meetingID), [], file: file, line: line)
+    }
+
+    /// The database sits beside the recordings root so a test can make the root unreadable.
+    private struct TestLibrary {
+        let base: URL
+        let repo: TranscriptionRepository
+        var database: URL { base.appendingPathComponent("library.db") }
+        var root: URL { base.appendingPathComponent("recordings", isDirectory: true) }
+
+        func session(_ name: String) throws -> URL {
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+
+        @discardableResult
+        func addMeeting(folder: URL, audio: URL) throws -> UUID {
+            let meeting = Transcription(
+                fileName: "Meeting", filePath: audio.path, meetingArtifactFolderPath: folder.path,
+                status: .completed, sourceType: .meeting)
+            try repo.save(meeting)
+            return meeting.id
+        }
+
+        func check() throws -> LibraryIntegrity.Report {
+            try LibraryIntegrity.check(databasePath: database.path, recordingsRoot: root)
+        }
+    }
+
+    private func makeLibrary() throws -> TestLibrary {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(
+            at: base.appendingPathComponent("recordings"), withIntermediateDirectories: true)
+        let manager = try DatabaseManager(path: base.appendingPathComponent("library.db").path)
+        return TestLibrary(base: base, repo: TranscriptionRepository(dbQueue: manager.dbQueue))
+    }
 }
