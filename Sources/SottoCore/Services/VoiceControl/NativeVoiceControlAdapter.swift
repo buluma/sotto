@@ -461,6 +461,9 @@ public actor NativeVoiceControlAdapter: VoiceControlAdapter {
             if action.operation == .setValue {
                 guard plainField else { throw NativeVoiceControlError.unsupported }
             }
+            // The fingerprint was just matched to the observed target. Typing changes
+            // its value and selection, so the keyboard fallback compares the rest.
+            let recipientIdentity = Self.recipientIdentity(node)
             var status: AXError = .cannotComplete
             var verified = false
             if usesSelection || plainField {
@@ -487,12 +490,19 @@ public actor NativeVoiceControlAdapter: VoiceControlAdapter {
             // transition, not a verified value: the runner may continue on an
             // ordinary step, but the receipt must not claim a readback it lacks.
             var typedBlind = false
+            var recipientLost = false
             if !verified, action.operation == .insertText {
                 let current = Self.attribute(node, kAXValueAttribute) as? String ?? ""
                 if current == beforeValue {
-                    try typeUnicode(supplied, authority: authority)
-                    verified = await verifyTextValue(node, expected: replacement, authority: authority)
-                    typedBlind = !verified && beforeValue.isEmpty
+                    if try await typeUnicode(
+                        supplied, into: Element(value: node), identity: recipientIdentity,
+                        authority: authority, expectedPID: expectedPID, expectedWindow: expectedWindow)
+                    {
+                        verified = await verifyTextValue(node, expected: replacement, authority: authority)
+                        typedBlind = !verified && beforeValue.isEmpty
+                    } else {
+                        recipientLost = true
+                    }
                 }
             }
             if plainField, verified {
@@ -509,6 +519,13 @@ public actor NativeVoiceControlAdapter: VoiceControlAdapter {
                 return VoiceControlReceipt(
                     status: .transitionObserved,
                     message: "Typed into the focused field; the app does not expose the value for readback.")
+            }
+            if recipientLost {
+                // Text may already have landed, so this must not look like a stale
+                // target: the runner would observe again and could type it twice.
+                return VoiceControlReceipt(
+                    status: .unknown,
+                    message: "Typing stopped because the app or field changed. Check the text before continuing.")
             }
             return VoiceControlReceipt(
                 status: .unknown,
@@ -689,33 +706,66 @@ public actor NativeVoiceControlAdapter: VoiceControlAdapter {
 
     /// Webpage fields often ignore AXSelectedText. Unicode HID posts are the
     /// same path dictation already uses for Chrome, marked so hotkeys ignore them.
-    private func typeUnicode(_ text: String, authority: ActionAuthority) throws {
-        try authority.perform {
-            guard AXIsProcessTrusted() else { throw NativeVoiceControlError.permission }
-            guard let source = CGEventSource(stateID: .hidSystemState) else {
-                throw NativeVoiceControlError.unsupported
-            }
-            let units = Array(text.utf16)
-            var index = units.startIndex
-            while index < units.endIndex {
-                let end = units.index(index, offsetBy: 20, limitedBy: units.endIndex) ?? units.endIndex
-                var chunk = Array(units[index..<end])
-                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                    let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-                else {
-                    throw NativeVoiceControlError.unsupported
+    /// HID events go to whatever has keyboard focus, not to a chosen control, so the
+    /// recipient is checked again before every chunk. Returns false if typing stopped.
+    private func typeUnicode(
+        _ text: String, into node: Element, identity: String, authority: ActionAuthority,
+        expectedPID: Int32, expectedWindow: Element
+    ) async throws -> Bool {
+        guard AXIsProcessTrusted() else { throw NativeVoiceControlError.permission }
+        return try await Self.typeChunks(
+            text,
+            recipientIsCurrent: {
+                let app = AXUIElementCreateApplication(expectedPID)
+                guard let window = Self.focusedOrMainWindow(app), CFEqual(window, expectedWindow.value),
+                    let focused = Self.element(app, kAXFocusedUIElementAttribute), CFEqual(focused, node.value)
+                else { return false }
+                return Self.recipientIdentity(node.value) == identity
+                    && !Self.isSecure(node.value, role: Self.string(node.value, kAXRoleAttribute))
+                    && Self.isVisible(node.value, within: expectedWindow.value)
+            },
+            post: { chunk in
+                try await MainActor.run {
+                    try authority.perform {
+                        // An app keeps its own focused control after it leaves the front,
+                        // so the frontmost check belongs with the dispatch.
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedPID else {
+                            return false
+                        }
+                        var units = chunk
+                        guard let source = CGEventSource(stateID: .hidSystemState),
+                            let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                            let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+                        else {
+                            throw NativeVoiceControlError.unsupported
+                        }
+                        down.flags = []
+                        up.flags = []
+                        StreamingCursorEventMarker.mark(down)
+                        StreamingCursorEventMarker.mark(up)
+                        down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        down.post(tap: .cghidEventTap)
+                        up.post(tap: .cghidEventTap)
+                        return true
+                    }
                 }
-                down.flags = []
-                up.flags = []
-                StreamingCursorEventMarker.mark(down)
-                StreamingCursorEventMarker.mark(up)
-                down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
-                index = end
-            }
+            })
+    }
+
+    /// Posts `text` in order and stops at the first chunk whose recipient is no longer current.
+    static func typeChunks(
+        _ text: String, recipientIsCurrent: @Sendable () -> Bool,
+        post: @Sendable ([UInt16]) async throws -> Bool
+    ) async throws -> Bool {
+        let units = Array(text.utf16)
+        var index = units.startIndex
+        while index < units.endIndex {
+            let end = units.index(index, offsetBy: 20, limitedBy: units.endIndex) ?? units.endIndex
+            guard recipientIsCurrent(), try await post(Array(units[index..<end])) else { return false }
+            index = end
         }
+        return true
     }
 
     /// Bounded structural evidence, not a model's success assertion. Changes to
@@ -1016,6 +1066,13 @@ public actor NativeVoiceControlAdapter: VoiceControlAdapter {
             string(node, kAXValueAttribute), string(node, kAXEnabledAttribute),
             String(describing: attribute(node, kAXURLAttribute)),
             String(describing: selectedRange(node)),
+        ].joined(separator: "\u{1f}")
+    }
+    /// The parts of `fingerprint` that typing into the control does not change.
+    private static func recipientIdentity(_ node: AXUIElement) -> String {
+        [
+            string(node, kAXRoleAttribute), string(node, kAXSubroleAttribute), label(node),
+            string(node, kAXEnabledAttribute), String(describing: attribute(node, kAXURLAttribute)),
         ].joined(separator: "\u{1f}")
     }
     private static func settable(_ node: AXUIElement, _ name: String) -> Bool {
