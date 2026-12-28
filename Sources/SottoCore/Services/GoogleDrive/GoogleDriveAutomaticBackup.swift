@@ -61,6 +61,7 @@ public actor GoogleDriveAutomaticBackup {
     private var active = false
     private var uploading: (generation: UUID, candidate: Candidate)?
     private var lastScan: (generation: UUID, token: TranscriptionRepository.BackupChangeToken, date: Date)?
+    private var libraryWithMeetings: ObjectIdentifier?
 
     public init(
         queueURL: URL? = nil, account: GoogleDriveAccount = .shared,
@@ -177,6 +178,14 @@ public actor GoogleDriveAutomaticBackup {
 
         // Sample before fetching so a concurrent write forces another scan.
         let token = try repository.backupChangeToken()
+        // A missing database file is recreated empty at launch. No meetings
+        // proves deletion only if this Library held some earlier in the session.
+        // Otherwise hold the queue: an upload attempt would also drop its entry.
+        if try repository.hasMeetings() {
+            libraryWithMeetings = token.queue
+        } else if libraryWithMeetings != token.queue {
+            return (false, false)
+        }
         let elapsed = lastScan.map { now.timeIntervalSince($0.date) } ?? 0
         let scan = lastScan?.generation != config.generation || lastScan?.token != token
             || elapsed < 0 || elapsed >= 60
