@@ -30,8 +30,10 @@ final class MeetingAudioRetentionSweepCoordinator {
         if launchRecoveryTask != nil {
             return BackgroundActivity(.blocked, "Waiting for the launch recovery check.")
         }
-        if let lastOutcome { return lastOutcome }
-        if shouldRunSweep(now: now()) {
+        let isDue = shouldRunSweep(now: now())
+        // A failed sweep is also due; keep its failure visible until the retry.
+        if let lastOutcome, lastOutcome.phase == .failed || !isDue { return lastOutcome }
+        if isDue {
             return BackgroundActivity(.queued, "Due at the next retention check.")
         }
         return BackgroundActivity(.idle, "No scheduled check due.")
@@ -172,7 +174,8 @@ final class MeetingAudioRetentionSweepCoordinator {
             if result.skippedLockedCount > 0 {
                 lastOutcome = BackgroundActivity(.blocked, "Last check skipped locked sessions · \(result.skippedLockedCount).")
             } else {
-                lastOutcome = BackgroundActivity(.idle, "Last check removed audio from \(result.detachedCount) meetings.")
+                let noun = result.detachedCount == 1 ? "meeting" : "meetings"
+                lastOutcome = BackgroundActivity(.idle, "Last check removed audio from \(result.detachedCount) \(noun).")
             }
             defaults.set(date, forKey: UserDefaultsAppRuntimePreferences.lastMeetingAudioRetentionSweepAtKey)
         } else {

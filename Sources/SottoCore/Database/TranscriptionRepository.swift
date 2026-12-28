@@ -715,7 +715,11 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         if failures > 0 || fileRetryAvailable {
             return BackgroundActivity(.failed, details.joined(separator: " "))
         }
-        if processing > 0 { return BackgroundActivity(.queued, details.joined(separator: " ")) }
+        // The row may be left over from a crash, or belong to a worker this snapshot cannot see.
+        if processing > 0 {
+            details.append("This may be from an interrupted transcription.")
+            return BackgroundActivity(.idle, details.joined(separator: " "))
+        }
         return BackgroundActivity(.idle, "No pending transcriptions.")
     }
 

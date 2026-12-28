@@ -33,7 +33,7 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
         var presented: [String] = []
         let coordinator = MeetingRecoveryCoordinator(
             environmentProvider: { nil },
-            settingsViewModel: makeSettingsViewModel(),
+            settingsViewModel: try await makeSettingsViewModel(recoveryService: service),
             libraryViewModel: TranscriptionLibraryViewModel(),
             onRecoveredTranscriptionsChanged: { refreshes += 1 },
             alertPresenter: { alert in
@@ -60,15 +60,16 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(summary.buttons.map(\.title), ["OK"])
     }
 
-    func testDiscardRequiresConfirmationNamingEveryRecording() async {
+    func testDiscardRequiresConfirmationNamingEveryRecording() async throws {
         _ = NSApplication.shared
         let recoveries = (1...6).map { makeLock(state: .recording, name: "Recording \($0)") }
         let service = RecoveryServiceStub(recoveries: recoveries)
         var alerts: [NSAlert] = []
         var confirm = false
+        let settings = try await makeSettingsViewModel(recoveryService: service)
         let coordinator = MeetingRecoveryCoordinator(
             environmentProvider: { nil },
-            settingsViewModel: makeSettingsViewModel(),
+            settingsViewModel: settings,
             libraryViewModel: TranscriptionLibraryViewModel(),
             alertPresenter: { alert in
                 alerts.append(alert)
@@ -92,18 +93,96 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
 
         confirm = true
         await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .settings)
+        try await waitForPendingCount(0, in: settings)
         XCTAssertEqual(coordinator.activity.phase, .idle)
         let confirmedDiscards = await service.discards
         XCTAssertEqual(confirmedDiscards, recoveries.map(\.sessionId))
     }
 
-    private func makeSettingsViewModel() -> SettingsViewModel {
+    func testPostponedRecoveryFollowsLivePendingCount() async throws {
+        _ = NSApplication.shared
+        let service = RecoveryServiceStub(recoveries: [makeLock(state: .recording), makeLock(state: .recording)])
+        let settings = try await makeSettingsViewModel(recoveryService: service)
+        let coordinator = makeCoordinator(settings: settings, response: .alertSecondButtonReturn)
+
+        await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .launch)
+        XCTAssertEqual(
+            coordinator.activity, BackgroundActivity(.blocked, "Awaiting review in Settings · 2."))
+
+        await service.resolveAll()
+        settings.refreshPendingMeetingRecoveries()
+        try await waitForPendingCount(0, in: settings)
+        XCTAssertEqual(coordinator.activity.phase, .idle)
+    }
+
+    func testRecoveryFailureClearsOnceNoRecordingsArePending() async throws {
+        _ = NSApplication.shared
+        let broken = makeLock(state: .recording)
+        let service = RecoveryServiceStub(recoveries: [broken], failingID: broken.sessionId)
+        let settings = try await makeSettingsViewModel(recoveryService: service)
+        let coordinator = makeCoordinator(settings: settings, response: .alertFirstButtonReturn)
+
+        await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .settings)
+        XCTAssertEqual(coordinator.activity.phase, .failed)
+
+        await service.resolveAll()
+        settings.refreshPendingMeetingRecoveries()
+        try await waitForPendingCount(0, in: settings)
+        XCTAssertEqual(coordinator.activity.phase, .idle)
+    }
+
+    func testDiscoveryFailureStaysVisibleWithoutPendingRecordings() async throws {
+        _ = NSApplication.shared
+        let service = RecoveryServiceStub(recoveries: [], failsDiscovery: true)
+        let settings = try await makeSettingsViewModel(recoveryService: service)
+        let coordinator = makeCoordinator(settings: settings, response: .alertFirstButtonReturn)
+
+        await coordinator.discoverAndPresentRecoveries(recoveryService: service, source: .launch)
+
+        XCTAssertEqual(settings.pendingMeetingRecoveryCount, 0)
+        XCTAssertEqual(coordinator.activity.phase, .failed)
+    }
+
+    private func makeCoordinator(
+        settings: SettingsViewModel, response: NSApplication.ModalResponse
+    ) -> MeetingRecoveryCoordinator {
+        MeetingRecoveryCoordinator(
+            environmentProvider: { nil },
+            settingsViewModel: settings,
+            libraryViewModel: TranscriptionLibraryViewModel(),
+            alertPresenter: { _ in response },
+            onPresentRecoveredTranscription: { _ in }
+        )
+    }
+
+    /// Shares the recovery service with Settings, as the app does, so the live pending count is real.
+    private func makeSettingsViewModel(recoveryService: RecoveryServiceStub) async throws -> SettingsViewModel {
         let suite = makeIsolatedDefaultsSuite("sotto-tests.meeting-recovery.")
-        return SettingsViewModel(
+        let settings = SettingsViewModel(
             defaults: UserDefaults(suiteName: suite)!,
             inputDevicesProvider: { [] },
             defaultInputDeviceUIDProvider: { nil }
         )
+        settings.configure(
+            permissionService: MockPermissionService(),
+            dictationRepo: DictationRepository(dbQueue: try DatabaseManager().dbQueue),
+            entitlementsService: EntitlementsService(
+                config: LicensingConfig(checkoutURL: nil, expectedVariantID: nil),
+                store: InMemoryKeyValueStore(), api: StubLicenseAPI()),
+            checkoutURL: nil,
+            meetingRecoveryService: recoveryService
+        )
+        try await waitForPendingCount(recoveryService.recoveries.count, in: settings)
+        return settings
+    }
+
+    private func waitForPendingCount(
+        _ count: Int, in settings: SettingsViewModel, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        for _ in 0..<200 where settings.pendingMeetingRecoveryCount != count {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(settings.pendingMeetingRecoveryCount, count, file: file, line: line)
     }
 
     private func makeLock(state: MeetingRecordingLockState, name: String = "Meeting") -> MeetingRecordingLockFile {
@@ -119,19 +198,28 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
     private actor RecoveryServiceStub: MeetingRecordingRecoveryServicing {
         let recoveries: [MeetingRecordingLockFile]
         let failingID: UUID?
+        let failsDiscovery: Bool
+        private var resolved: Set<UUID> = []
         private(set) var recoveryAttempts: [UUID] = []
         private(set) var discards: [UUID] = []
 
-        init(recoveries: [MeetingRecordingLockFile], failingID: UUID? = nil) {
+        init(recoveries: [MeetingRecordingLockFile], failingID: UUID? = nil, failsDiscovery: Bool = false) {
             self.recoveries = recoveries
             self.failingID = failingID
+            self.failsDiscovery = failsDiscovery
         }
 
-        func discoverPendingRecoveries() async throws -> [MeetingRecordingLockFile] { recoveries }
+        func discoverPendingRecoveries() async throws -> [MeetingRecordingLockFile] {
+            if failsDiscovery { throw MeetingRecordingRecoveryError.noRecoverableAudio }
+            return recoveries.filter { !resolved.contains($0.sessionId) }
+        }
+
+        func resolveAll() { resolved = Set(recoveries.map(\.sessionId)) }
 
         func recover(_ lock: MeetingRecordingLockFile) async throws -> Transcription {
             recoveryAttempts.append(lock.sessionId)
             if lock.sessionId == failingID { throw MeetingRecordingRecoveryError.noRecoverableAudio }
+            resolved.insert(lock.sessionId)
             return Transcription(
                 fileName: lock.displayName, rawTranscript: "Recovered", status: .completed, sourceType: .meeting
             )
@@ -139,6 +227,7 @@ final class MeetingRecoveryCoordinatorTests: XCTestCase {
 
         func discard(_ lock: MeetingRecordingLockFile) async throws {
             discards.append(lock.sessionId)
+            resolved.insert(lock.sessionId)
         }
     }
 }

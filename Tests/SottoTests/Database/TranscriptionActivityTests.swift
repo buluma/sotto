@@ -24,4 +24,15 @@ final class TranscriptionActivityTests: XCTestCase {
         let idle = try restarted.transcriptionActivity(meetingQueue: [], fileActive: false, fileRetryAvailable: false)
         XCTAssertEqual(idle.phase, .idle)
     }
+
+    func testPersistedProcessingRowWithoutKnownWorkerIsNotReportedAsQueued() throws {
+        let repo = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        try repo.save(Transcription(fileName: "Private title", status: .processing, sourceType: .meeting))
+
+        let activity = try repo.transcriptionActivity(meetingQueue: [], fileActive: false, fileRetryAvailable: false)
+
+        XCTAssertEqual(activity.phase, .idle)
+        XCTAssertTrue(activity.detail.contains("Marked processing · 1."))
+        XCTAssertFalse(activity.detail.contains("Private"))
+    }
 }
