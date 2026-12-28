@@ -144,6 +144,7 @@ public actor GoogleDriveAutomaticBackup {
                 configuration: Configuration(
                     generation: UUID(), enabledAt: now, identity: identity, destination: destination, paused: false))
         }
+        lastScan = nil
     }
 
     public func setPaused(_ paused: Bool) throws {
