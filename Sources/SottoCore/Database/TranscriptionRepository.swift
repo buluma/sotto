@@ -735,6 +735,15 @@ public final class TranscriptionRepository: TranscriptionRepositoryProtocol, @un
         }
     }
 
+    /// Any status counts, so a meeting still being transcribed is included.
+    func hasMeetings() throws -> Bool {
+        try dbQueue.read { db in
+            try Bool.fetchOne(
+                db, sql: "SELECT EXISTS(SELECT 1 FROM transcriptions WHERE sourceType = ?)",
+                arguments: [Transcription.SourceType.meeting.rawValue]) ?? false
+        }
+    }
+
     /// Missing from completed-only discovery can also mean retranscription.
     /// Check only unmatched queue IDs, regardless of their current status.
     func missingTranscriptionIDs(_ ids: Set<UUID>) throws -> Set<UUID> {
