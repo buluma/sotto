@@ -1193,6 +1193,83 @@ final class GoogleDriveBackupTests: XCTestCase {
         await preparer.cleanup(snapshots)
     }
 
+    func testRunningRestoreStaysInsideRecordingsRootAndIsIgnoredByLibraryScans() async throws {
+        let fm = FileManager.default
+        let root = try temporaryFolder()
+        // Like a volume root's parent: Sotto may write to the recordings folder but not beside it.
+        let parent = root.appendingPathComponent("volumes", isDirectory: true)
+        let target = parent.appendingPathComponent("recordings", isDirectory: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: parent.path)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
+            try? fm.removeItem(at: root)
+        }
+        var row = meeting(folder: root)
+        let audio = root.appendingPathComponent("meeting-playback.m4a")
+        try Data([1, 2, 3]).write(to: audio)
+        row.filePath = audio.path
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([source(row)])
+        let transport = DriveStubTransport()
+        try await transport.serve(snapshots[0])
+        await preparer.cleanup(snapshots)
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        let database = root.appendingPathComponent("library.db").path
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager(path: database).dbQueue)
+        let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        let scanned = expectation(description: "Library scanned during the download")
+        await transport.beforeTranscriptDownload {
+            let staged = try FileManager.default.contentsOfDirectory(atPath: target.path)
+            XCTAssertEqual(staged.count, 1)
+            XCTAssertTrue(staged.allSatisfy { $0.hasPrefix(".drive-restore-") })
+            DriveRestoreStaging.removeStale(in: target)
+            XCTAssertEqual(try MeetingRecordingLockFileStore().discoverAnySessions(meetingsRoot: target).count, 0)
+            let report = try LibraryIntegrity.check(databasePath: database, recordingsRoot: target)
+            XCTAssertTrue(report.findings.isEmpty)
+            XCTAssertEqual(report.protectedCount, 0)
+            try TranscriptionAssetCleanup.clearManagedMeetingAudio(under: target.path, repository: repository)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path).filter {
+                $0.hasPrefix(".drive-restore-")
+            }, staged)
+            scanned.fulfill()
+        }
+
+        try await service.restore(preview, repository: repository, root: target)
+
+        await fulfillment(of: [scanned], timeout: 0)
+        let saved = try XCTUnwrap(repository.fetch(id: row.id))
+        let folder = try XCTUnwrap(saved.meetingArtifactFolderPath)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(saved.filePath))), Data([1, 2, 3]))
+        XCTAssertEqual(
+            try fm.contentsOfDirectory(atPath: target.path).filter { $0 != MeetingMediaMutationLease.lockFileName },
+            [URL(fileURLWithPath: folder).lastPathComponent])
+        XCTAssertFalse(fm.fileExists(atPath: folder + "/" + DriveRestoreStaging.ownerFileName))
+    }
+
+    func testFailedRestoreLeavesNoStagingFolder() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preparer = MeetingDriveBackupPreparer()
+        let snapshots = try await preparer.prepare([source(meeting(folder: root))])
+        let transport = DriveStubTransport()
+        try await transport.serve(snapshots[0])
+        await preparer.cleanup(snapshots)
+        let service = GoogleDriveBackupService(account: try connectedAccount(transport: transport), transport: transport)
+        let repository = try TranscriptionRepository(dbQueue: DatabaseManager().dbQueue)
+        let target = root.appendingPathComponent("library")
+        let preview = try await service.previewRestore(folder: "backup", identity: testIdentity)
+        await transport.breakDownload(interrupt: true)
+        do {
+            try await service.restore(preview, repository: repository, root: target)
+            XCTFail("Interrupted download accepted")
+        } catch is CancellationError {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains {
+            $0.hasPrefix(".drive-restore-")
+        })
+    }
+
     private func temporaryFolder() throws -> URL {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(
             "DriveTests-\(UUID())")
@@ -1289,6 +1366,8 @@ private actor DriveStubTransport: GoogleDriveTransport {
     var sessions: [String: Session] = [:]
     var loseFolder = false
     var loseChunk = false
+    private var transcriptDownloadHook: (@Sendable () throws -> Void)?
+    func beforeTranscriptDownload(_ hook: @escaping @Sendable () throws -> Void) { transcriptDownloadHook = hook }
     private var isOffline = false
     func setOffline(_ enabled: Bool) { isOffline = enabled }
     func loseNextFolderResponse() { loseFolder = true }
@@ -1331,6 +1410,7 @@ private actor DriveStubTransport: GoogleDriveTransport {
             let index = try XCTUnwrap(Int(url.lastPathComponent.dropFirst(4)))
             let name = names[index]
             var bytes = try XCTUnwrap(remote[name])
+            if name == "transcript.json" { try transcriptDownloadHook?() }
             if name == "transcript.json", let interruptDownload {
                 if interruptDownload { throw CancellationError() }
                 bytes[0] ^= 1

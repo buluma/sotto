@@ -28,6 +28,10 @@ final class AppStartupBootstrapper {
         }
 
         try Task.checkCancellation()
+        // Launch does not wait for this. Leftovers can be large or on a slow volume.
+        Task.detached(priority: .utility) {
+            DriveRestoreStaging.removeStale(in: URL(fileURLWithPath: AppPaths.meetingRecordingsDir, isDirectory: true))
+        }
         return try AppEnvironment(databaseManager: databaseManager)
     }
 }
